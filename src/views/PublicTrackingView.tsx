@@ -1,0 +1,1186 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Copy,
+  MapPin,
+  Package,
+  Plus,
+  Printer,
+  Search,
+  ShieldAlert,
+  Truck,
+  X,
+} from 'lucide-react';
+import { CorridorMapSvg } from '../components/CorridorMapSvg';
+import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
+import { useAuth } from '../contexts/AuthContext';
+import { useNotification } from '../contexts/NotificationContext';
+import {
+  createDispute,
+  createParcel,
+  fetchAgencies,
+  fetchDisputes,
+  fetchParcels,
+  fetchPublicTracking,
+  fetchTariffs,
+  getTodayDateKey,
+} from '../services/logisticsService';
+import {
+  Agency,
+  Dispute,
+  PARCEL_STATUS_META,
+  Parcel,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_STATUS_LABELS,
+  PaymentMethod,
+  TRANSPORT_MODE_LABELS,
+  Tariff,
+  TrackingPublic,
+  TrackingPublicEvent,
+  TransportMode,
+  calculateTariffPrice,
+  formatDateTime,
+  formatMGA,
+} from '../types/logistics';
+
+interface PublicTrackingViewProps {
+  initialTrackingCode?: string;
+}
+
+export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewProps) {
+  const { firebaseUser, profile, effectiveRole, signInWithGoogle } = useAuth();
+  const { pushNotification } = useNotification();
+  const [subTab, setSubTab] = useState<'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels'>('track');
+  const [codeInput, setCodeInput] = useState(initialTrackingCode || '');
+  const [tracking, setTracking] = useState<TrackingPublic | null>(null);
+  const [events, setEvents] = useState<TrackingPublicEvent[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [searchedCode, setSearchedCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [printMovementsTarget, setPrintMovementsTarget] = useState<{
+    tracking: TrackingPublic;
+    events: TrackingPublicEvent[];
+  } | null>(null);
+
+  const [agencies, setAgencies] = useState<Agency[]>([]);
+  const [tariffs, setTariffs] = useState<Tariff[]>([]);
+  const [myParcels, setMyParcels] = useState<Parcel[]>([]);
+  const [myDisputes, setMyDisputes] = useState<Dispute[]>([]);
+
+  const todayDateKey = useMemo(() => getTodayDateKey(), []);
+  const sampleCodes = useMemo(
+    () => [`${todayDateKey}-0001`, `${todayDateKey}-0002`, `${todayDateKey}-0003`],
+    [todayDateKey]
+  );
+
+  // Tariff Estimator state
+  const [estOrigin, setEstOrigin] = useState('antananarivo');
+  const [estDest, setEstDest] = useState('mananara_nord');
+  const [estWeight, setEstWeight] = useState(5);
+  const [estDims, setEstDims] = useState('40x30x25');
+  const [estMode, setEstMode] = useState<TransportMode>('standard');
+  const [estFragile, setEstFragile] = useState(false);
+  const [estValue, setEstValue] = useState(0);
+
+  // Client shipment request modal state
+  const [showNewRequest, setShowNewRequest] = useState(false);
+  const [reqOriginId, setReqOriginId] = useState('antananarivo');
+  const [reqDestId, setReqDestId] = useState('mananara_nord');
+  const [reqSenderName, setReqSenderName] = useState('');
+  const [reqSenderPhone, setReqSenderPhone] = useState('');
+  const [reqRecipientName, setReqRecipientName] = useState('');
+  const [reqRecipientPhone, setReqRecipientPhone] = useState('');
+  const [reqAddress, setReqAddress] = useState('');
+  const [reqContent, setReqContent] = useState('');
+  const [reqWeight, setReqWeight] = useState(3);
+  const [reqCount, setReqCount] = useState(1);
+  const [reqMode, setReqMode] = useState<TransportMode>('standard');
+  const [reqFragile, setReqFragile] = useState(false);
+  const [reqPayMethod, setReqPayMethod] = useState<PaymentMethod>('mvola');
+  const [submittingReq, setSubmittingReq] = useState(false);
+
+  // Dispute form state
+  const [showDisputeForm, setShowDisputeForm] = useState(false);
+  const [disputeReason, setDisputeReason] = useState('Retard anormal sur le trajet');
+  const [disputeDesc, setDisputeDesc] = useState('');
+  const [disputePhone, setDisputePhone] = useState('');
+
+  useEffect(() => {
+    void (async () => {
+      const [ag, tf] = await Promise.all([fetchAgencies(), fetchTariffs()]);
+      setAgencies(ag);
+      setTariffs(tf);
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (firebaseUser) {
+      setReqSenderName(profile?.displayName || firebaseUser.displayName || '');
+      void fetchParcels(effectiveRole, firebaseUser.uid).then(setMyParcels).catch(() => {});
+      void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
+    } else {
+      setMyParcels([]);
+      setMyDisputes([]);
+    }
+  }, [firebaseUser, profile, effectiveRole]);
+
+  const performLookup = async (code: string) => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    setLoading(true);
+    setSearchedCode(clean);
+    try {
+      const result = await fetchPublicTracking(clean);
+      setTracking(result.tracking);
+      setEvents(result.events);
+      if (!result.tracking) {
+        pushNotification(`Aucun colis trouvé pour le code ${clean}.`, 'warning');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialTrackingCode) {
+      setCodeInput(initialTrackingCode);
+      void performLookup(initialTrackingCode);
+    }
+  }, [initialTrackingCode]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void performLookup(codeInput);
+  };
+
+  const activeTariff = useMemo(
+    () =>
+      tariffs.find((t) => t.originAgencyId === estOrigin && t.destinationAgencyId === estDest) ||
+      tariffs[0],
+    [tariffs, estOrigin, estDest]
+  );
+
+  const estimatedPrice = useMemo(
+    () => calculateTariffPrice(activeTariff, estWeight, estDims, estMode, estFragile, estValue),
+    [activeTariff, estWeight, estDims, estMode, estFragile, estValue]
+  );
+
+  const reqTariff = useMemo(
+    () =>
+      tariffs.find((t) => t.originAgencyId === reqOriginId && t.destinationAgencyId === reqDestId) ||
+      tariffs[0],
+    [tariffs, reqOriginId, reqDestId]
+  );
+
+  const reqEstimatedPrice = useMemo(
+    () => calculateTariffPrice(reqTariff, reqWeight, '35x25x20', reqMode, reqFragile, 0),
+    [reqTariff, reqWeight, reqMode, reqFragile]
+  );
+
+  const handleCreateClientRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) return;
+    const origin = agencies.find((a) => a.id === reqOriginId) || agencies[0];
+    const dest = agencies.find((a) => a.id === reqDestId) || agencies[agencies.length - 1];
+    if (!origin || !dest) return;
+
+    setSubmittingReq(true);
+    try {
+      const created = await createParcel(
+        {
+          originAgency: origin,
+          destinationAgency: dest,
+          senderName: reqSenderName,
+          senderPhone: reqSenderPhone,
+          recipientName: reqRecipientName,
+          recipientPhone: reqRecipientPhone,
+          deliveryAddress: reqAddress || `Retrait agence ${dest.city}`,
+          pickupPoint: dest.name,
+          contentDescription: reqContent,
+          parcelCount: reqCount,
+          weightKg: reqWeight,
+          dimensions: '35x25x20 cm',
+          declaredValueMGA: 0,
+          fragile: reqFragile,
+          transportMode: reqMode,
+          priceMGA: reqEstimatedPrice,
+          paymentMethod: reqPayMethod,
+          paymentStatus: 'non_paye',
+        },
+        {
+          uid: firebaseUser.uid,
+          displayName: profile?.displayName || firebaseUser.displayName || 'Client',
+          role: effectiveRole,
+        }
+      );
+      pushNotification(
+        `Demande enregistrée · Votre code de suivi unique est ${created.trackingCode}.`,
+        'success',
+        true
+      );
+      setShowNewRequest(false);
+      setCodeInput(created.trackingCode);
+      await performLookup(created.trackingCode);
+      const updatedList = await fetchParcels(effectiveRole, firebaseUser.uid);
+      setMyParcels(updatedList);
+    } finally {
+      setSubmittingReq(false);
+    }
+  };
+
+  const handleDisputeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !tracking) return;
+    await createDispute(
+      {
+        trackingCode: tracking.trackingCode,
+        reporterName: profile?.displayName || firebaseUser.displayName || 'Client',
+        reporterPhone: disputePhone || profile?.phone || '',
+        reason: disputeReason,
+        description: disputeDesc,
+      },
+      firebaseUser.uid
+    );
+    pushNotification('Votre réclamation a bien été transmise au service client TanaColis.', 'success');
+    setDisputeDesc('');
+    setShowDisputeForm(false);
+    void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
+  };
+
+  const copyTrackingLink = () => {
+    if (!tracking) return;
+    const url = `${window.location.origin}/?track=${encodeURIComponent(tracking.trackingCode)}`;
+    void navigator.clipboard.writeText(url);
+    setCopied(true);
+    pushNotification('Lien de suivi copié dans le presse-papiers.', 'info');
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleOpenMovementsPrintForCode = async (code: string) => {
+    const res = await fetchPublicTracking(code);
+    if (res.tracking) {
+      setPrintMovementsTarget({ tracking: res.tracking, events: res.events });
+    }
+  };
+
+  const statusMeta = tracking ? PARCEL_STATUS_META[tracking.status] : null;
+  const activeTariffsList = useMemo(() => tariffs.filter((t) => t.isActive !== false), [tariffs]);
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-8">
+      {/* Hero & Search Anchor */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+        <div className="max-w-2xl space-y-2">
+          <p className="text-xs font-medium text-emerald-700">
+            Corridor Est · Antananarivo — Toamasina — Soanierana-Ivongo — Mananara Nord
+          </p>
+          <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
+            Suivez votre colis sans appeler l&apos;agence
+          </h1>
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+            Saisissez votre code de suivi unique pour consulter la position exacte de votre envoi à chaque point de passage, même avec une connexion 3G faible.
+          </p>
+        </div>
+
+        <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={codeInput}
+              onChange={(e) => setCodeInput(e.target.value)}
+              placeholder={`Ex. ${todayDateKey}-0001`}
+              aria-label="Code de suivi du colis"
+              className="w-full pl-11 pr-4 py-3 text-base font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white min-h-[48px]"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-6 py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors min-h-[48px] whitespace-nowrap shrink-0"
+          >
+            {loading ? 'Recherche...' : 'Suivre le colis'}
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>Exemples du jour :</span>
+            {sampleCodes.map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                onClick={() => {
+                  setCodeInput(sample);
+                  setSubTab('track');
+                  void performLookup(sample);
+                }}
+                className="font-mono text-xs px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors min-h-[34px]"
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+
+          {/* Segmented Sub-navigation */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+            {[
+              { id: 'track', label: 'Suivi colis' },
+              { id: 'prices', label: "Prix d'envoi" },
+              { id: 'tariffs', label: 'Simulateur tarif' },
+              { id: 'agencies', label: 'Agences' },
+              { id: 'my_parcels', label: 'Mes envois' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubTab(tab.id as typeof subTab)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                  subTab === tab.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* TAB 1: Tracking Result */}
+      {subTab === 'track' && (
+        <section className="space-y-6">
+          {!searchedCode && !loading && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h2 className="text-base font-bold text-slate-900">
+                  Trajet type sur l&apos;axe Antananarivo → Mananara Nord
+                </h2>
+                <span className="text-xs text-slate-500">4 points de contrôle scannés</span>
+              </div>
+              <CorridorMapSvg progress={0} />
+            </div>
+          )}
+
+          {searchedCode && !loading && !tracking && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+              <Package className="w-10 h-10 text-slate-400 mx-auto" />
+              <h2 className="text-lg font-bold text-slate-900">
+                Aucun colis trouvé pour <span className="font-mono">{searchedCode}</span>
+              </h2>
+              <p className="text-sm text-slate-600 max-w-md mx-auto">
+                Vérifiez le code inscrit sur votre reçu d&apos;agence (exemple : {todayDateKey}-0001). Si le colis vient d&apos;être déposé, patientez quelques instants.
+              </p>
+            </div>
+          )}
+
+          {tracking && statusMeta && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+              {/* Header row */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                    <span className="font-mono font-bold text-sm text-slate-900">{tracking.trackingCode}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{tracking.originCity} → {tracking.destinationCity}</span>
+                    {tracking.recipientInitials && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Dest. {tracking.recipientInitials}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {statusMeta.tone === 'emerald' ? (
+                      <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
+                    ) : statusMeta.tone === 'crimson' ? (
+                      <AlertCircle className="w-6 h-6 text-rose-600 shrink-0" />
+                    ) : statusMeta.tone === 'amber' ? (
+                      <Truck className="w-6 h-6 text-amber-600 shrink-0" />
+                    ) : (
+                      <Clock className="w-6 h-6 text-slate-600 shrink-0" />
+                    )}
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
+                      {tracking.statusLabel}
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    Dernier pointage : {tracking.currentCheckpoint} · Mis à jour le {formatDateTime(tracking.updatedAt)}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintMovementsTarget({ tracking, events })}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl min-h-[44px]"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Mouvements PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={copyTrackingLink}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl min-h-[44px]"
+                  >
+                    <Copy className="w-4 h-4" />
+                    {copied ? 'Lien copié' : 'Copier le lien'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!firebaseUser) {
+                        void signInWithGoogle();
+                      } else {
+                        setShowDisputeForm((v) => !v);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-xl min-h-[44px]"
+                  >
+                    <ShieldAlert className="w-4 h-4" />
+                    Signaler un problème
+                  </button>
+                </div>
+              </div>
+
+              {/* Corridor Visualization */}
+              <CorridorMapSvg
+                originCity={tracking.originCity}
+                destinationCity={tracking.destinationCity}
+                status={tracking.status}
+                progress={tracking.corridorProgress}
+              />
+
+              {/* Clean unboxed parcel metrics strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-slate-100 text-sm">
+                <div>
+                  <div className="text-xs text-slate-500">Contenu / Poids</div>
+                  <div className="font-semibold text-slate-900 tabular-nums mt-0.5">
+                    {tracking.parcelCount || 1} colis · {tracking.weightKg || '—'} kg
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Mode d&apos;acheminement</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">
+                    {tracking.transportMode ? TRANSPORT_MODE_LABELS[tracking.transportMode] : 'Standard'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Statut paiement</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">
+                    {tracking.paymentStatus ? PAYMENT_STATUS_LABELS[tracking.paymentStatus] : '—'}
+                    {tracking.fragile ? ' · Fragile' : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Délai estimé</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">
+                    {tracking.hasDeliveryProof ? 'Preuve de livraison enregistrée' : tracking.estimatedArrivalText || '24 à 48h'}
+                  </div>
+                </div>
+              </div>
+
+              {showDisputeForm && firebaseUser && (
+                <form onSubmit={handleDisputeSubmit} className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900">Ouvrir une réclamation pour {tracking.trackingCode}</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Motif</label>
+                      <select
+                        value={disputeReason}
+                        onChange={(e) => setDisputeReason(e.target.value)}
+                        className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[44px]"
+                      >
+                        <option>Retard anormal sur le trajet</option>
+                        <option>Colis endommagé</option>
+                        <option>Erreur de destination</option>
+                        <option>Colis introuvable</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Votre téléphone</label>
+                      <input
+                        type="tel"
+                        required
+                        value={disputePhone}
+                        onChange={(e) => setDisputePhone(e.target.value)}
+                        placeholder="+261 34 ..."
+                        className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[44px]"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Détails de la demande</label>
+                    <textarea
+                      required
+                      minLength={5}
+                      value={disputeDesc}
+                      onChange={(e) => setDisputeDesc(e.target.value)}
+                      rows={3}
+                      placeholder="Décrivez brièvement le problème constaté..."
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDisputeForm(false)}
+                      className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 min-h-[40px]"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg min-h-[40px]"
+                    >
+                      Envoyer la réclamation
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {firebaseUser &&
+                myDisputes.filter((d) => d.trackingCode === tracking.trackingCode).length > 0 && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2">
+                    <div className="text-xs font-bold text-amber-900">
+                      Vos réclamations sur ce colis
+                    </div>
+                    {myDisputes
+                      .filter((d) => d.trackingCode === tracking.trackingCode)
+                      .map((d) => (
+                        <div key={d.id} className="bg-white border border-amber-100 rounded-lg p-3 space-y-1 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900">{d.reason}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                              {d.status === 'ouvert'
+                                ? 'Ouvert'
+                                : d.status === 'en_cours'
+                                ? 'En cours'
+                                : d.status === 'resolu'
+                                ? 'Résolu'
+                                : 'Rejeté'}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">{d.description}</p>
+                          {d.resolutionNote && (
+                            <div className="mt-1.5 pt-1.5 border-t border-slate-100 text-emerald-900 bg-emerald-50 rounded px-2.5 py-2">
+                              <span className="font-semibold">
+                                Réponse administration{d.resolvedByName ? ` (${d.resolvedByName})` : ''} :
+                              </span>{' '}
+                              {d.resolutionNote}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+              {/* Chronological Step History */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">Historique des étapes</h3>
+                  <span className="text-xs text-slate-500 tabular-nums">{events.length} mouvement(s)</span>
+                </div>
+                {events.length === 0 ? (
+                  <p className="text-sm text-slate-500">Aucun événement enregistré pour le moment.</p>
+                ) : (
+                  <ol className="divide-y divide-slate-100">
+                    {events.map((evt, idx) => (
+                      <li key={evt.id} className="py-3.5 flex items-start justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`mt-1 w-2.5 h-2.5 rounded-full shrink-0 ${
+                              idx === 0 ? 'bg-emerald-700' : 'bg-slate-300'
+                            }`}
+                          />
+                          <div>
+                            <div className="text-sm font-semibold text-slate-900">{evt.statusLabel}</div>
+                            <div className="text-xs text-slate-600 mt-0.5">
+                              {evt.checkpointName}
+                              {evt.note ? ` · ${evt.note}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-xs font-mono text-slate-500 tabular-nums shrink-0 text-right">
+                          {formatDateTime(evt.createdAt)}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: Official Admin Shipping Prices Table */}
+      {subTab === 'prices' && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Grille officielle des prix d&apos;envoi</h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Tarifs en vigueur enregistrés par l&apos;administration sur l&apos;axe Antananarivo — Toamasina — Mananara Nord.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('tariffs')}
+              className="px-4 py-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl min-h-[44px] self-start sm:self-auto whitespace-nowrap"
+            >
+              Simuler un colis exact
+            </button>
+          </div>
+
+          {activeTariffsList.length === 0 ? (
+            <p className="text-sm text-slate-500">Aucun tarif configuré pour le moment.</p>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                    <th className="py-3 px-4 font-semibold">Trajet / Ligne</th>
+                    <th className="py-3 px-4 font-semibold text-right">Prise en charge</th>
+                    <th className="py-3 px-4 font-semibold text-right">Prix / kg</th>
+                    <th className="py-3 px-4 font-semibold text-right">Fragile</th>
+                    <th className="py-3 px-4 font-semibold text-right">Express</th>
+                    <th className="py-3 px-4 font-semibold text-right">Délai estimé</th>
+                    <th className="py-3 px-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeTariffsList.map((t) => (
+                    <tr key={t.id} className="hover:bg-slate-50">
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-slate-900">{t.label}</div>
+                        <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                          Volume : {formatMGA(t.pricePerVolumeM3MGA || 0)}/m³ · Assurance : {t.insuranceRatePercent ?? 0}%
+                          {t.promoDiscountPercent ? ` · Remise promo -${t.promoDiscountPercent}%` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatMGA(t.basePriceMGA)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                        {formatMGA(t.pricePerKgMGA)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                        +{formatMGA(t.fragileSurchargeMGA || 0)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                        ×{t.expressMultiplier || 1.4}
+                      </td>
+                      <td className="py-3.5 px-4 text-right text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {t.estimatedHours ? `${t.estimatedHours} h` : '24 – 48 h'}
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEstOrigin(t.originAgencyId);
+                            setEstDest(t.destinationAgencyId);
+                            setSubTab('tariffs');
+                          }}
+                          className="text-xs font-semibold text-emerald-700 hover:underline px-2 py-1"
+                        >
+                          Estimer
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: Tariff Estimator */}
+      {subTab === 'tariffs' && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Simulateur de tarif d&apos;expédition</h2>
+            <p className="text-sm text-slate-600 mt-1">
+              Estimez vos frais de transport selon la destination, le poids, le volume et les options.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de départ</label>
+                <select
+                  value={estOrigin}
+                  onChange={(e) => setEstOrigin(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                >
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de destination</label>
+                <select
+                  value={estDest}
+                  onChange={(e) => setEstDest(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                >
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Poids total (kg)</label>
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  value={estWeight}
+                  onChange={(e) => setEstWeight(Math.max(0.5, Number(e.target.value)))}
+                  className="w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-xl min-h-[44px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dimensions L×l×H (cm)</label>
+                <input
+                  type="text"
+                  value={estDims}
+                  onChange={(e) => setEstDims(e.target.value)}
+                  placeholder="40x30x25"
+                  className="w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-xl min-h-[44px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
+                <select
+                  value={estMode}
+                  onChange={(e) => setEstMode(e.target.value as TransportMode)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                >
+                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Valeur déclarée (assurance MGA)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={estValue}
+                  onChange={(e) => setEstValue(Math.max(0, Number(e.target.value)))}
+                  className="w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-xl min-h-[44px]"
+                />
+              </div>
+              <label className="sm:col-span-2 flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={estFragile}
+                  onChange={(e) => setEstFragile(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-700"
+                />
+                Colis fragile (emballage protégé & manutention prioritaire)
+              </label>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-slate-500">Tarif estimé tout compris</div>
+                <div className="text-3xl font-extrabold font-mono text-slate-900 tabular-nums">
+                  {formatMGA(estimatedPrice)}
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Règlement accepté en agence (Espèces) ou Mobile Money : MVola, Orange Money, Airtel Money.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setReqOriginId(estOrigin);
+                  setReqDestId(estDest);
+                  setReqWeight(estWeight);
+                  setReqMode(estMode);
+                  setReqFragile(estFragile);
+                  setSubTab('my_parcels');
+                  if (firebaseUser) setShowNewRequest(true);
+                }}
+                className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[44px]"
+              >
+                Préparer cet envoi
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 4: Agencies Directory */}
+      {subTab === 'agencies' && (
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {agencies.map((ag) => (
+            <div key={ag.id} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-mono text-emerald-700 font-semibold">
+                      Point {ag.corridorOrder} · {ag.code}
+                    </span>
+                    {ag.isBlocked ? (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-rose-50 text-rose-700">
+                        Suspendue
+                      </span>
+                    ) : !ag.isActive ? (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                        Fermée temporairement
+                      </span>
+                    ) : null}
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-900 mt-0.5">{ag.name}</h3>
+                </div>
+                <MapPin className="w-5 h-5 text-slate-400 shrink-0" />
+              </div>
+              <p className="text-sm text-slate-600">{ag.address || ag.city}</p>
+              <div className="text-xs text-slate-500 space-y-1 pt-2 border-t border-slate-100 tabular-nums">
+                <div>Horaires : {ag.openingHours || '07h00 – 17h30'} ({ag.openDays || 'Lun – Sam'})</div>
+                <div>Contact agence : {ag.phone || '—'}</div>
+                {ag.managerName && <div>Responsable : {ag.managerName}</div>}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* TAB 5: Client My Parcels & New Shipment Request Modal */}
+      {subTab === 'my_parcels' && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Mes expéditions & demandes</h2>
+              <p className="text-sm text-slate-600 mt-0.5">
+                Créez une demande d&apos;envoi avant de passer en agence et imprimez vos mouvements PDF à tout moment.
+              </p>
+            </div>
+            {firebaseUser ? (
+              <button
+                type="button"
+                onClick={() => setShowNewRequest(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Nouvel envoi
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
+              >
+                Se connecter pour gérer mes colis
+              </button>
+            )}
+          </div>
+
+          {firebaseUser && (
+            <div className="space-y-6">
+              <div className="divide-y divide-slate-100">
+                {myParcels.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-4">Aucun colis associé à ce compte pour le moment.</p>
+                ) : (
+                  myParcels.map((p) => (
+                    <div key={p.trackingCode} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-bold text-sm text-slate-900">{p.trackingCode}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{p.originAgencyName} → {p.destinationAgencyName}</span>
+                        </div>
+                        <div className="text-sm text-slate-700 mt-0.5">
+                          {p.contentDescription} · {PARCEL_STATUS_META[p.status]?.label}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 self-start sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenMovementsPrintForCode(p.trackingCode)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg min-h-[36px]"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCodeInput(p.trackingCode);
+                            setSubTab('track');
+                            void performLookup(p.trackingCode);
+                          }}
+                          className="text-xs font-semibold text-emerald-700 hover:underline min-h-[36px] px-2"
+                        >
+                          Suivre ce colis
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {myDisputes.length > 0 && (
+                <div className="pt-4 border-t border-slate-200 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Mes réclamations &amp; réponses de l&apos;administration
+                  </h3>
+                  <div className="space-y-2.5">
+                    {myDisputes.map((d) => (
+                      <div key={d.id} className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900">{d.trackingCode}</span>
+                            <span className="font-semibold text-slate-700">· {d.reason}</span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold ${
+                              d.status === 'resolu'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : d.status === 'rejete'
+                                ? 'bg-rose-100 text-rose-800'
+                                : d.status === 'en_cours'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-200 text-slate-800'
+                            }`}
+                          >
+                            {d.status === 'ouvert'
+                              ? 'Ouvert'
+                              : d.status === 'en_cours'
+                              ? 'En cours'
+                              : d.status === 'resolu'
+                              ? 'Résolu'
+                              : 'Rejeté'}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">{d.description}</p>
+                        {d.resolutionNote && (
+                          <div className="mt-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-emerald-950">
+                            <span className="font-semibold">
+                              Réponse administration{d.resolvedByName ? ` (${d.resolvedByName})` : ''} :
+                            </span>{' '}
+                            {d.resolutionNote}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Client New Shipment Request Pop-up Modal */}
+      {showNewRequest && firebaseUser && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleCreateClientRequest}
+            className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Pré-enregistrement de colis</h3>
+                <p className="text-xs text-slate-500">Le code du jour ({todayDateKey}-XXXX) sera attribué automatiquement.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewRequest(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence départ</label>
+                <select
+                  value={reqOriginId}
+                  onChange={(e) => setReqOriginId(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                >
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence destination</label>
+                <select
+                  value={reqDestId}
+                  onChange={(e) => setReqDestId(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                >
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
+                <select
+                  value={reqMode}
+                  onChange={(e) => setReqMode(e.target.value as TransportMode)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                >
+                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom expéditeur</label>
+                <input
+                  required
+                  value={reqSenderName}
+                  onChange={(e) => setReqSenderName(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tél. expéditeur</label>
+                <input
+                  required
+                  value={reqSenderPhone}
+                  onChange={(e) => setReqSenderPhone(e.target.value)}
+                  placeholder="+261 34 ..."
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom destinataire</label>
+                <input
+                  required
+                  value={reqRecipientName}
+                  onChange={(e) => setReqRecipientName(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tél. destinataire</label>
+                <input
+                  required
+                  value={reqRecipientPhone}
+                  onChange={(e) => setReqRecipientPhone(e.target.value)}
+                  placeholder="+261 32 ..."
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Poids (kg)</label>
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  required
+                  value={reqWeight}
+                  onChange={(e) => setReqWeight(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre de colis</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={reqCount}
+                  onChange={(e) => setReqCount(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Description du contenu</label>
+                <input
+                  required
+                  value={reqContent}
+                  onChange={(e) => setReqContent(e.target.value)}
+                  placeholder="Ex. Cartons vêtements, pièces détachées..."
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Paiement souhaité</label>
+                <select
+                  value={reqPayMethod}
+                  onChange={(e) => setReqPayMethod(e.target.value as PaymentMethod)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                >
+                  {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adresse de livraison ou point de retrait</label>
+                <input
+                  value={reqAddress}
+                  onChange={(e) => setReqAddress(e.target.value)}
+                  placeholder="Retrait agence ou quartier de livraison"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-sm text-slate-700 min-h-[42px]">
+                <input
+                  type="checkbox"
+                  checked={reqFragile}
+                  onChange={(e) => setReqFragile(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700"
+                />
+                Colis fragile
+              </label>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="text-sm font-semibold text-slate-900 tabular-nums">
+                Total estimé : <span className="font-mono">{formatMGA(reqEstimatedPrice)}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewRequest(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200 rounded-xl min-h-[42px]"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReq}
+                  className="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl min-h-[42px]"
+                >
+                  {submittingReq ? 'Enregistrement...' : 'Valider la demande'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Printable Parcel Movements Modal */}
+      {printMovementsTarget && (
+        <ParcelMovementsPrintModal
+          trackingCode={printMovementsTarget.tracking.trackingCode}
+          originLabel={printMovementsTarget.tracking.originCity}
+          destinationLabel={printMovementsTarget.tracking.destinationCity}
+          currentStatusLabel={printMovementsTarget.tracking.statusLabel}
+          weightKg={printMovementsTarget.tracking.weightKg}
+          parcel={myParcels.find((m) => m.trackingCode === printMovementsTarget.tracking.trackingCode)}
+          movements={printMovementsTarget.events}
+          onClose={() => setPrintMovementsTarget(null)}
+        />
+      )}
+    </div>
+  );
+}

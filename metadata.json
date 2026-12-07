@@ -1,0 +1,6 @@
+{
+  "name": "TanaColis — Suivi & Logistique RN5 Madagascar",
+  "description": "Plateforme mobile-first de suivi de colis et gestion logistique sur l'axe Antananarivo – Toamasina – RN5 – Mananara Nord, Madagascar.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

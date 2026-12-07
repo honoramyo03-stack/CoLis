@@ -1,0 +1,3442 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  BarChart3,
+  Building2,
+  Check,
+  Copy,
+  CreditCard,
+  Download,
+  Edit3,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Link2,
+  Lock,
+  MessageSquare,
+  Package,
+  Plus,
+  Power,
+  Printer,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Trash2,
+  Truck,
+  Unlock,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { ParcelLabelModal } from '../components/ParcelLabelModal';
+import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
+import { useAuth } from '../contexts/AuthContext';
+import { NotificationTone, useNotification } from '../contexts/NotificationContext';
+import {
+  archiveOrDeleteParcel,
+  createParcel,
+  createUserProfileAdmin,
+  deleteAgency,
+  deleteCustomer,
+  deleteTariff,
+  deleteUserProfileAdmin,
+  deleteVehicle,
+  fetchActivityLogs,
+  fetchAgencies,
+  fetchCustomers,
+  fetchDisputes,
+  fetchParcelEvents,
+  fetchParcels,
+  fetchPortalAccessList,
+  fetchTariffs,
+  fetchUsers,
+  fetchVehicles,
+  saveAgency,
+  saveCustomer,
+  savePortalAccess,
+  saveTariff,
+  saveVehicle,
+  seedCorridorDemoData,
+  updateDisputeStatus,
+  updateParcelCheckpoint,
+  updateParcelDetailsAdmin,
+  updateUserProfileAdmin,
+} from '../services/logisticsService';
+import {
+  ActivityLog,
+  Agency,
+  Customer,
+  Dispute,
+  PARCEL_STATUS_META,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_STATUS_LABELS,
+  Parcel,
+  ParcelEvent,
+  ParcelStatus,
+  PaymentMethod,
+  PaymentStatus,
+  PortalAccess,
+  ROLE_LABELS,
+  TRANSPORT_MODE_LABELS,
+  Tariff,
+  TransportMode,
+  UserProfile,
+  UserRole,
+  Vehicle,
+  calculateTariffPrice,
+  formatDateTime,
+  formatMGA,
+  hasPermission,
+  isAdminRole,
+} from '../types/logistics';
+import { compressImageFile } from '../utils/imageCompress';
+import { downloadAdminReportPdf } from '../utils/pdfExport';
+
+type AdminSection =
+  | 'dashboard'
+  | 'parcels'
+  | 'agents'
+  | 'agencies'
+  | 'vehicles'
+  | 'customers'
+  | 'tariffs'
+  | 'reports';
+
+export function AdminDashboardView() {
+  const {
+    firebaseUser,
+    profile,
+    effectiveRole,
+    signInWithGoogle,
+    setPreviewRole,
+    setPreviewAgencyId,
+  } = useAuth();
+  const { pushNotification } = useNotification();
+  const [section, setSection] = useState<AdminSection>('dashboard');
+  const [loading, setLoading] = useState(false);
+
+  const [parcels, setParcels] = useState<Parcel[]>([]);
+  const [agencies, setAgencies] = useState<Agency[]>([]);
+  const [tariffs, setTariffs] = useState<Tariff[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [disputes, setDisputes] = useState<Dispute[]>([]);
+  const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [portalAccessList, setPortalAccessList] = useState<PortalAccess[]>([]);
+  const [copiedPortalId, setCopiedPortalId] = useState<string | null>(null);
+
+  // Parcel filters & drawer
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [destFilter, setDestFilter] = useState<string>('all');
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedParcel, setSelectedParcel] = useState<Parcel | null>(null);
+  const [selectedEvents, setSelectedEvents] = useState<ParcelEvent[]>([]);
+  const [labelParcel, setLabelParcel] = useState<Parcel | null>(null);
+  const [printMovementsParcel, setPrintMovementsParcel] = useState<{
+    parcel: Parcel;
+    events: ParcelEvent[];
+  } | null>(null);
+
+  // Manual status override
+  const [overrideStatus, setOverrideStatus] = useState<ParcelStatus>('en_transit');
+  const [overrideAgencyId, setOverrideAgencyId] = useState('toamasina');
+  const [overrideJustification, setOverrideJustification] = useState('');
+  const [notifResult, setNotifResult] = useState<{ preview: string; waLink?: string } | null>(null);
+  const [mmResult, setMmResult] = useState<string | null>(null);
+
+  // Create / Edit Parcel Modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingParcel, setEditingParcel] = useState<Parcel | null>(null);
+  const [cOrigin, setCOrigin] = useState('antananarivo');
+  const [cDest, setCDest] = useState('mananara_nord');
+  const [cSender, setCSender] = useState('');
+  const [cSenderPhone, setCSenderPhone] = useState('');
+  const [cRecipient, setCRecipient] = useState('');
+  const [cRecipientPhone, setCRecipientPhone] = useState('');
+  const [cAddress, setCAddress] = useState('');
+  const [cPickup, setCPickup] = useState('');
+  const [cContent, setCContent] = useState('');
+  const [cCount, setCCount] = useState(1);
+  const [cWeight, setCWeight] = useState(5);
+  const [cDims, setCDims] = useState('40x30x25');
+  const [cDeclared, setCDeclared] = useState(0);
+  const [cFragile, setCFragile] = useState(false);
+  const [cMode, setCMode] = useState<TransportMode>('standard');
+  const [cPayMethod, setCPayMethod] = useState<PaymentMethod>('especes');
+  const [cPayStatus, setCPayStatus] = useState<PaymentStatus>('paye');
+  const [cVehicleId, setCVehicleId] = useState('');
+  const [cComments, setCComments] = useState('');
+  const [cPhoto, setCPhoto] = useState('');
+
+  // Quick add Agency / Vehicle
+  const [showVehicleModal, setShowVehicleModal] = useState(false);
+  const [newVehiclePlate, setNewVehiclePlate] = useState('');
+  const [newVehicleModel, setNewVehicleModel] = useState('');
+  const [newVehicleType, setNewVehicleType] = useState<Vehicle['type']>('fourgon');
+  const [newVehicleCap, setNewVehicleCap] = useState(2500);
+  const [newVehicleDriver, setNewVehicleDriver] = useState('');
+  const [newVehiclePhone, setNewVehiclePhone] = useState('');
+  const [newVehicleGps, setNewVehicleGps] = useState('');
+  const [confirmDeleteVehicleId, setConfirmDeleteVehicleId] = useState<string | null>(null);
+
+  // Agencies CRUD state
+  const [agencySearch, setAgencySearch] = useState('');
+  const [showAgencyModal, setShowAgencyModal] = useState(false);
+  const [editingAgency, setEditingAgency] = useState<Agency | null>(null);
+  const [agencyCode, setAgencyCode] = useState('');
+  const [agencyName, setAgencyName] = useState('');
+  const [agencyCity, setAgencyCity] = useState('');
+  const [agencyOrder, setAgencyOrder] = useState(1);
+  const [agencyAddress, setAgencyAddress] = useState('');
+  const [agencyPhone, setAgencyPhone] = useState('');
+  const [agencyHours, setAgencyHours] = useState('07h00 – 17h30');
+  const [agencyDays, setAgencyDays] = useState('Lun – Sam');
+  const [agencyManagerName, setAgencyManagerName] = useState('');
+  const [agencyActive, setAgencyActive] = useState(true);
+  const [agencyBlocked, setAgencyBlocked] = useState(false);
+  const [agencyBlockReason, setAgencyBlockReason] = useState('');
+  const [confirmDeleteAgencyId, setConfirmDeleteAgencyId] = useState<string | null>(null);
+
+  // Customers CRUD state
+  const [custSearch, setCustSearch] = useState('');
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custEmail, setCustEmail] = useState('');
+  const [custAddress, setCustAddress] = useState('');
+  const [custNotes, setCustNotes] = useState('');
+  const [custBlocked, setCustBlocked] = useState(false);
+  const [custBlockReason, setCustBlockReason] = useState('');
+  const [confirmDeleteCustId, setConfirmDeleteCustId] = useState<string | null>(null);
+
+  // Agents & Users CRUD + Role Simulation state
+  const [agentSearch, setAgentSearch] = useState('');
+  const [simRoleSelect, setSimRoleSelect] = useState<UserRole>('agent');
+  const [simAgencySelect, setSimAgencySelect] = useState<string>('antananarivo');
+  const [showAgentModal, setShowAgentModal] = useState(false);
+  const [editingAgent, setEditingAgent] = useState<UserProfile | null>(null);
+  const [agDisplayName, setAgDisplayName] = useState('');
+  const [agEmail, setAgEmail] = useState('');
+  const [agPhone, setAgPhone] = useState('');
+  const [agRole, setAgRole] = useState<UserRole>('agent');
+  const [agAgencyId, setAgAgencyId] = useState('antananarivo');
+  const [agStatus, setAgStatus] = useState<UserProfile['status']>('active');
+  const [agPinCode, setAgPinCode] = useState('');
+  const [agBadgeNumber, setAgBadgeNumber] = useState('');
+  const [agJobTitle, setAgJobTitle] = useState('');
+  const [agAddress, setAgAddress] = useState('');
+  const [agNotes, setAgNotes] = useState('');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+
+  // Tariffs multi-grid CRUD + inline validation drafts
+  const [tariffDrafts, setTariffDrafts] = useState<Record<string, Tariff>>({});
+  const [showTariffModal, setShowTariffModal] = useState(false);
+  const [editingTariff, setEditingTariff] = useState<Tariff | null>(null);
+  const [tfOrigin, setTfOrigin] = useState('antananarivo');
+  const [tfDest, setTfDest] = useState('mananara_nord');
+  const [tfLabel, setTfLabel] = useState('');
+  const [tfBase, setTfBase] = useState(10000);
+  const [tfPerKg, setTfPerKg] = useState(3000);
+  const [tfPerVol, setTfPerVol] = useState(45000);
+  const [tfExpressMult, setTfExpressMult] = useState(1.45);
+  const [tfFragile, setTfFragile] = useState(3500);
+  const [tfInsurance, setTfInsurance] = useState(1.5);
+  const [tfPromo, setTfPromo] = useState(0);
+  const [tfHours, setTfHours] = useState(24);
+  const [tfActive, setTfActive] = useState(true);
+  const [confirmDeleteTariffId, setConfirmDeleteTariffId] = useState<string | null>(null);
+
+  // Report & Dispute text reply drafts
+  const [repAgency, setRepAgency] = useState('all');
+  const [repDest, setRepDest] = useState('all');
+  const [repDays, setRepDays] = useState<number>(30);
+  const [disputeReplyDrafts, setDisputeReplyDrafts] = useState<Record<string, string>>({});
+
+  const canAccessAdmin = isAdminRole(effectiveRole) && hasPermission(effectiveRole, 'view_admin_dashboard');
+
+  const notify = (msg: string, tone: NotificationTone = 'success') => {
+    pushNotification(msg, tone);
+  };
+
+  const loadAllData = async () => {
+    if (!firebaseUser || !canAccessAdmin) return;
+    setLoading(true);
+    try {
+      const [px, ag, tf, vh, cu, us, dp, lg, pa] = await Promise.all([
+        fetchParcels(effectiveRole, firebaseUser.uid),
+        fetchAgencies(),
+        fetchTariffs(),
+        fetchVehicles(),
+        fetchCustomers(),
+        hasPermission(effectiveRole, 'manage_agents') ? fetchUsers().catch(() => []) : Promise.resolve([]),
+        fetchDisputes(true, firebaseUser.uid),
+        hasPermission(effectiveRole, 'manage_agents') ? fetchActivityLogs().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents') ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
+      ]);
+      setParcels(px);
+      setAgencies(ag);
+      setTariffs(tf);
+      setTariffDrafts(Object.fromEntries(tf.map((t) => [t.id, { ...t }])));
+      setVehicles(vh);
+      setCustomers(cu);
+      setUsers(us);
+      setDisputes(dp);
+      setLogs(lg);
+      setPortalAccessList(pa);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAllData();
+  }, [firebaseUser, effectiveRole]);
+
+  useEffect(() => {
+    const permBySection: Partial<Record<AdminSection, Parameters<typeof hasPermission>[1]>> = {
+      parcels: 'manage_parcels',
+      agents: 'manage_agents',
+      agencies: 'manage_agencies',
+      vehicles: 'manage_vehicles',
+      customers: 'manage_customers',
+      tariffs: 'manage_tariffs',
+      reports: 'view_reports',
+    };
+    const requiredPerm = permBySection[section];
+    if (requiredPerm && !hasPermission(effectiveRole, requiredPerm)) {
+      setSection('dashboard');
+    }
+  }, [effectiveRole, section]);
+
+  const openParcelDetail = async (parcel: Parcel) => {
+    setSelectedParcel(parcel);
+    setOverrideStatus(parcel.status);
+    setOverrideAgencyId(parcel.currentAgencyId || parcel.originAgencyId);
+    setOverrideJustification('');
+    setNotifResult(null);
+    setMmResult(null);
+    const evts = await fetchParcelEvents(parcel.trackingCode);
+    setSelectedEvents(evts);
+  };
+
+  // KPIs
+  const kpis = useMemo(() => {
+    const active = parcels.filter((p) => !p.isArchived);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const createdToday = active.filter((p) => {
+      const ts = p.createdAt as { toDate?: () => Date } | undefined;
+      const d = ts?.toDate ? ts.toDate() : null;
+      return d ? d.toISOString().slice(0, 10) === todayStr : false;
+    }).length;
+
+    const revenuePaid = active
+      .filter((p) => p.paymentStatus === 'paye')
+      .reduce((acc, p) => acc + (p.priceMGA || 0), 0);
+
+    return {
+      total: active.length,
+      today: createdToday,
+      inTransit: active.filter((p) => p.status === 'en_transit').length,
+      atToamasina: active.filter((p) => p.status === 'arrive_toamasina').length,
+      toMananara: active.filter((p) => p.status === 'en_route_mananara').length,
+      delivered: active.filter((p) => p.status === 'livre').length,
+      delayed: active.filter((p) => p.status === 'en_retard').length,
+      lostOrAlert: active.filter((p) => p.status === 'signale_perdu').length,
+      activeAgents: users.filter((u) => u.status === 'active' && u.role !== 'client' && u.role !== 'recipient').length,
+      agenciesCount: agencies.filter((a) => a.isActive).length,
+      revenuePaid,
+    };
+  }, [parcels, users, agencies]);
+
+  // Chart Distributions
+  const chartData = useMemo(() => {
+    const active = parcels.filter((p) => !p.isArchived);
+    const byStatus: Record<string, number> = {};
+    const byDest: Record<string, number> = {};
+    const byOrigin: Record<string, number> = {};
+    const byDay: Record<string, number> = {};
+
+    for (const p of active) {
+      const sLbl = PARCEL_STATUS_META[p.status]?.shortLabel || p.status;
+      byStatus[sLbl] = (byStatus[sLbl] || 0) + 1;
+      byDest[p.destinationAgencyName] = (byDest[p.destinationAgencyName] || 0) + 1;
+      byOrigin[p.originAgencyName] = (byOrigin[p.originAgencyName] || 0) + 1;
+      const ts = p.createdAt as { toDate?: () => Date } | undefined;
+      const day = ts?.toDate ? ts.toDate().toISOString().slice(5, 10) : 'Aujourd.';
+      byDay[day] = (byDay[day] || 0) + 1;
+    }
+    return {
+      byStatus: Object.entries(byStatus),
+      byDest: Object.entries(byDest),
+      byOrigin: Object.entries(byOrigin),
+      byDay: Object.entries(byDay).slice(-7),
+    };
+  }, [parcels]);
+
+  const filteredParcels = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return parcels.filter((p) => {
+      if (!showArchived && p.isArchived) return false;
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (destFilter !== 'all' && p.destinationAgencyId !== destFilter) return false;
+      if (!q) return true;
+      return (
+        p.trackingCode.toLowerCase().includes(q) ||
+        p.senderName.toLowerCase().includes(q) ||
+        p.senderPhone.toLowerCase().includes(q) ||
+        p.recipientName.toLowerCase().includes(q) ||
+        p.recipientPhone.toLowerCase().includes(q) ||
+        p.destinationAgencyName.toLowerCase().includes(q)
+      );
+    });
+  }, [parcels, searchTerm, statusFilter, destFilter, showArchived]);
+
+  const activeCreateTariff = useMemo(
+    () => tariffs.find((t) => t.originAgencyId === cOrigin && t.destinationAgencyId === cDest) || tariffs[0],
+    [tariffs, cOrigin, cDest]
+  );
+
+  const computedCreatePrice = useMemo(
+    () => calculateTariffPrice(activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared),
+    [activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared]
+  );
+
+  const handleSeedDemo = async () => {
+    if (!firebaseUser) return;
+    setLoading(true);
+    try {
+      await seedCorridorDemoData({
+        uid: firebaseUser.uid,
+        displayName: profile?.displayName || firebaseUser.displayName || 'Super Admin',
+        role: effectiveRole,
+      });
+      await loadAllData();
+      notify('Données de démonstration initialisées.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openCreateParcelModal = () => {
+    setEditingParcel(null);
+    setCOrigin('antananarivo');
+    setCDest('mananara_nord');
+    setCSender('');
+    setCSenderPhone('');
+    setCRecipient('');
+    setCRecipientPhone('');
+    setCAddress('');
+    setCPickup('');
+    setCContent('');
+    setCCount(1);
+    setCWeight(5);
+    setCDims('40x30x25');
+    setCDeclared(0);
+    setCFragile(false);
+    setCMode('standard');
+    setCPayMethod('especes');
+    setCPayStatus('paye');
+    setCVehicleId('');
+    setCComments('');
+    setCPhoto('');
+    setShowCreateModal(true);
+  };
+
+  const openEditParcelModal = (parcel: Parcel) => {
+    setEditingParcel(parcel);
+    setCOrigin(parcel.originAgencyId);
+    setCDest(parcel.destinationAgencyId);
+    setCSender(parcel.senderName);
+    setCSenderPhone(parcel.senderPhone);
+    setCRecipient(parcel.recipientName);
+    setCRecipientPhone(parcel.recipientPhone);
+    setCAddress(parcel.deliveryAddress || '');
+    setCPickup(parcel.pickupPoint || '');
+    setCContent(parcel.contentDescription);
+    setCCount(parcel.parcelCount || 1);
+    setCWeight(parcel.weightKg || 1);
+    setCDims(parcel.dimensions || '40x30x25');
+    setCDeclared(parcel.declaredValueMGA || 0);
+    setCFragile(Boolean(parcel.fragile));
+    setCMode(parcel.transportMode || 'standard');
+    setCPayMethod(parcel.paymentMethod || 'especes');
+    setCPayStatus(parcel.paymentStatus || 'non_paye');
+    setCVehicleId(parcel.assignedVehicleId || '');
+    setCComments(parcel.internalComments || '');
+    setCPhoto(parcel.parcelPhotoDataUrl || '');
+    setShowCreateModal(true);
+  };
+
+  const handleAdminSaveParcel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) return;
+    const origin = agencies.find((a) => a.id === cOrigin) || agencies[0];
+    const dest = agencies.find((a) => a.id === cDest) || agencies[agencies.length - 1];
+    const veh = vehicles.find((v) => v.id === cVehicleId);
+    if (!origin || !dest) return;
+
+    const payload = {
+      originAgency: origin,
+      destinationAgency: dest,
+      senderName: cSender,
+      senderPhone: cSenderPhone,
+      recipientName: cRecipient,
+      recipientPhone: cRecipientPhone,
+      deliveryAddress: cAddress || `Retrait agence ${dest.city}`,
+      pickupPoint: cPickup || dest.name,
+      contentDescription: cContent,
+      parcelCount: cCount,
+      weightKg: cWeight,
+      dimensions: cDims,
+      declaredValueMGA: cDeclared,
+      fragile: cFragile,
+      transportMode: cMode,
+      priceMGA: computedCreatePrice,
+      paymentMethod: cPayMethod,
+      paymentStatus: cPayStatus,
+      assignedVehicleId: veh?.id,
+      assignedVehiclePlate: veh?.plateNumber,
+      parcelPhotoDataUrl: cPhoto,
+      internalComments: cComments,
+    };
+
+    const actor = {
+      uid: firebaseUser.uid,
+      displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
+      role: effectiveRole,
+    };
+
+    if (editingParcel) {
+      await updateParcelDetailsAdmin(editingParcel, payload, actor);
+      setShowCreateModal(false);
+      setEditingParcel(null);
+      await loadAllData();
+      if (selectedParcel?.trackingCode === editingParcel.trackingCode) {
+        const refreshed = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
+          (p) => p.trackingCode === editingParcel.trackingCode
+        );
+        if (refreshed) await openParcelDetail(refreshed);
+      }
+      notify(`Colis ${editingParcel.trackingCode} mis à jour.`);
+    } else {
+      const created = await createParcel(payload, actor);
+      setShowCreateModal(false);
+      setCSender('');
+      setCSenderPhone('');
+      setCRecipient('');
+      setCRecipientPhone('');
+      setCContent('');
+      setCPhoto('');
+      setLabelParcel(created);
+      await loadAllData();
+      notify(`Colis ${created.trackingCode} créé.`);
+    }
+  };
+
+  const handleManualOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !selectedParcel || !overrideJustification.trim()) return;
+    const ag = agencies.find((a) => a.id === overrideAgencyId) || agencies[0];
+    if (!ag) return;
+
+    await updateParcelCheckpoint(
+      selectedParcel,
+      overrideStatus,
+      { id: ag.id, name: ag.name, city: ag.city },
+      {
+        uid: firebaseUser.uid,
+        displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
+        role: effectiveRole,
+      },
+      {
+        scanMethod: 'admin_override',
+        justification: overrideJustification.trim(),
+        note: `Correction manuelle admin : ${overrideJustification.trim()}`,
+      }
+    );
+    notify(`Statut mis à jour avec justification.`);
+    await loadAllData();
+    const updated = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
+      (p) => p.trackingCode === selectedParcel.trackingCode
+    );
+    if (updated) await openParcelDetail(updated);
+  };
+
+  const handleSendTrackingNotification = async (channel: 'sms' | 'whatsapp') => {
+    if (!selectedParcel) return;
+    const res = await fetch('/api/v1/notifications/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackingCode: selectedParcel.trackingCode,
+        channel,
+        recipientPhone: selectedParcel.recipientPhone,
+        statusLabel: PARCEL_STATUS_META[selectedParcel.status].label,
+      }),
+    });
+    const data = await res.json();
+    setNotifResult({ preview: data.messagePreview, waLink: data.whatsappDeepLink });
+  };
+
+  const handleInitMobileMoney = async (operator: 'mvola' | 'orange_money' | 'airtel_money') => {
+    if (!selectedParcel) return;
+    const res = await fetch('/api/v1/payments/mobile-money/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackingCode: selectedParcel.trackingCode,
+        operator,
+        amountMGA: selectedParcel.priceMGA,
+        payerPhone: selectedParcel.senderPhone,
+      }),
+    });
+    const data = await res.json();
+    setMmResult(`Réf ${data.reference} · USSD ${data.ussdHint} · ${formatMGA(data.amountMGA)}`);
+  };
+
+  const exportCsvOrExcel = (format: 'csv' | 'xls') => {
+    const rows = parcels.filter((p) => {
+      if (repAgency !== 'all' && p.originAgencyId !== repAgency) return false;
+      if (repDest !== 'all' && p.destinationAgencyId !== repDest) return false;
+      return true;
+    });
+    const headers = [
+      'Code Suivi',
+      'Origine',
+      'Destination',
+      'Expéditeur',
+      'Destinataire',
+      'Poids kg',
+      'Prix MGA',
+      'Paiement',
+      'Statut',
+      'Date Création',
+    ];
+    const sep = format === 'csv' ? ',' : '\t';
+    const lines = [
+      headers.join(sep),
+      ...rows.map((r) =>
+        [
+          r.trackingCode,
+          r.originAgencyName,
+          r.destinationAgencyName,
+          r.senderName,
+          r.recipientName,
+          r.weightKg,
+          r.priceMGA,
+          PAYMENT_STATUS_LABELS[r.paymentStatus],
+          PARCEL_STATUS_META[r.status].shortLabel,
+          formatDateTime(r.createdAt),
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(sep)
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], {
+      type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rapport-tanacolis-${new Date().toISOString().slice(0, 10)}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!firebaseUser) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-12">
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
+          <BarChart3 className="w-10 h-10 text-emerald-700 mx-auto" />
+          <h1 className="text-xl font-bold text-slate-900">TanaColis — Console Administration</h1>
+          <p className="text-sm text-slate-600">
+            Connectez-vous avec votre compte administrateur pour piloter les agences, agents, colis, tarifs et rapports.
+          </p>
+          <button
+            type="button"
+            onClick={() => void signInWithGoogle()}
+            className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl min-h-[48px]"
+          >
+            Connexion Administrateur
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!canAccessAdmin) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-12">
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+          <AlertTriangle className="w-10 h-10 text-amber-600 mx-auto" />
+          <h1 className="text-lg font-bold text-slate-900">Accès administrateur requis</h1>
+          <p className="text-sm text-slate-600">
+            Votre rôle actuel ({ROLE_LABELS[effectiveRole]}) ne dispose pas des permissions d&apos;administration.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const openAddAgencyModal = () => {
+    setEditingAgency(null);
+    setAgencyCode('');
+    setAgencyName('');
+    setAgencyCity('');
+    setAgencyOrder(Math.min(20, agencies.length + 1));
+    setAgencyAddress('');
+    setAgencyPhone('');
+    setAgencyHours('07h00 – 17h30');
+    setAgencyDays('Lun – Sam');
+    setAgencyManagerName('');
+    setAgencyActive(true);
+    setAgencyBlocked(false);
+    setAgencyBlockReason('');
+    setShowAgencyModal(true);
+  };
+
+  const openEditAgencyModal = (ag: Agency) => {
+    setEditingAgency(ag);
+    setAgencyCode(ag.code);
+    setAgencyName(ag.name);
+    setAgencyCity(ag.city);
+    setAgencyOrder(ag.corridorOrder || 1);
+    setAgencyAddress(ag.address || '');
+    setAgencyPhone(ag.phone || '');
+    setAgencyHours(ag.openingHours || '07h00 – 17h30');
+    setAgencyDays(ag.openDays || 'Lun – Sam');
+    setAgencyManagerName(ag.managerName || '');
+    setAgencyActive(Boolean(ag.isActive));
+    setAgencyBlocked(Boolean(ag.isBlocked));
+    setAgencyBlockReason(ag.blockReason || '');
+    setShowAgencyModal(true);
+  };
+
+  const openAddCustomerModal = () => {
+    setEditingCustomer(null);
+    setCustName('');
+    setCustPhone('');
+    setCustEmail('');
+    setCustAddress('');
+    setCustNotes('');
+    setCustBlocked(false);
+    setCustBlockReason('');
+    setShowCustomerModal(true);
+  };
+
+  const openEditCustomerModal = (c: Customer) => {
+    setEditingCustomer(c);
+    setCustName(c.fullName);
+    setCustPhone(c.phone);
+    setCustEmail(c.email || '');
+    setCustAddress(c.address || '');
+    setCustNotes(c.notes || '');
+    setCustBlocked(Boolean(c.isBlocked));
+    setCustBlockReason(c.blockReason || '');
+    setShowCustomerModal(true);
+  };
+
+  const openAddAgentModal = () => {
+    setEditingAgent(null);
+    setAgDisplayName('');
+    setAgEmail('');
+    setAgPhone('');
+    setAgRole('agent');
+    setAgAgencyId(agencies[0]?.id || 'antananarivo');
+    setAgStatus('active');
+    setAgPinCode('');
+    setAgBadgeNumber('');
+    setAgJobTitle('');
+    setAgAddress('');
+    setAgNotes('');
+    setShowAgentModal(true);
+  };
+
+  const openEditAgentModal = (u: UserProfile) => {
+    setEditingAgent(u);
+    setAgDisplayName(u.displayName);
+    setAgEmail(u.email);
+    setAgPhone(u.phone || '');
+    setAgRole(u.role);
+    setAgAgencyId(u.agencyId || '');
+    setAgStatus(u.status);
+    setAgPinCode(u.pinCode || '');
+    setAgBadgeNumber(u.badgeNumber || '');
+    setAgJobTitle(u.jobTitle || '');
+    setAgAddress(u.address || '');
+    setAgNotes(u.notes || '');
+    setShowAgentModal(true);
+  };
+
+  const openAddTariffModal = () => {
+    setEditingTariff(null);
+    const defaultOrigin = agencies[0]?.id || 'antananarivo';
+    const defaultDest = agencies[agencies.length - 1]?.id || 'mananara_nord';
+    setTfOrigin(defaultOrigin);
+    setTfDest(defaultDest);
+    setTfLabel('');
+    setTfBase(10000);
+    setTfPerKg(3000);
+    setTfPerVol(45000);
+    setTfExpressMult(1.45);
+    setTfFragile(3500);
+    setTfInsurance(1.5);
+    setTfPromo(0);
+    setTfHours(24);
+    setTfActive(true);
+    setShowTariffModal(true);
+  };
+
+  const openEditTariffModal = (t: Tariff) => {
+    setEditingTariff(t);
+    setTfOrigin(t.originAgencyId);
+    setTfDest(t.destinationAgencyId);
+    setTfLabel(t.label);
+    setTfBase(t.basePriceMGA);
+    setTfPerKg(t.pricePerKgMGA);
+    setTfPerVol(t.pricePerVolumeM3MGA ?? 40000);
+    setTfExpressMult(t.expressMultiplier ?? 1.45);
+    setTfFragile(t.fragileSurchargeMGA ?? 3000);
+    setTfInsurance(t.insuranceRatePercent ?? 1.5);
+    setTfPromo(t.promoDiscountPercent ?? 0);
+    setTfHours(t.estimatedHours ?? 24);
+    setTfActive(t.isActive !== false);
+    setShowTariffModal(true);
+  };
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; visible: boolean }> = [
+    { id: 'dashboard', label: 'Tableau de bord', icon: <BarChart3 className="w-4 h-4" />, visible: true },
+    { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels') },
+    { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents') },
+    { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies') },
+    { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles') },
+    { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers') },
+    { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs') },
+    { id: 'reports', label: 'Rapports & Litiges', icon: <FileSpreadsheet className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'view_reports') },
+  ];
+
+  const visibleNavItems = navItems.filter((n) => n.visible);
+
+  return (
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
+      {/* Sidebar Navigation */}
+      <aside className="lg:w-64 shrink-0 space-y-4 no-print">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-1">
+          <div className="px-3 py-2 text-xs font-medium text-slate-500">
+            {ROLE_LABELS[effectiveRole]}
+          </div>
+          {visibleNavItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors min-h-[44px] ${
+                section === item.id
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+          <div className="text-xs font-semibold text-slate-800">Actions rapides</div>
+          <button
+            type="button"
+            onClick={openCreateParcelModal}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl min-h-[42px]"
+          >
+            <Plus className="w-4 h-4" />
+            Créer un colis
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSeedDemo()}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl min-h-[42px]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Initialiser données démo
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 space-y-6">
+        {/* 4.1 TABLEAU DE BORD */}
+        {section === 'dashboard' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-bold text-slate-900">Tableau de bord logistique</h1>
+                <p className="text-sm text-slate-600">Axe Antananarivo → Toamasina → Mananara Nord</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAllData()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-xl hover:bg-slate-50 min-h-[40px]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Actualiser
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+              {[
+                { label: 'Total colis', value: kpis.total, tone: 'text-slate-900' },
+                { label: "Aujourd'hui", value: kpis.today, tone: 'text-slate-900' },
+                { label: 'En transit', value: kpis.inTransit, tone: 'text-amber-700' },
+                { label: 'Arrivés Toamasina', value: kpis.atToamasina, tone: 'text-amber-700' },
+                { label: 'Route Mananara', value: kpis.toMananara, tone: 'text-emerald-700' },
+                { label: 'Livrés', value: kpis.delivered, tone: 'text-emerald-700' },
+                { label: 'En retard', value: kpis.delayed, tone: 'text-amber-700' },
+                { label: 'Perdus / Signalés', value: kpis.lostOrAlert, tone: 'text-rose-700' },
+                { label: 'Agents actifs', value: kpis.activeAgents, tone: 'text-slate-900' },
+                { label: 'Agences actives', value: kpis.agenciesCount, tone: 'text-slate-900' },
+                { label: 'Revenus encaissés', value: formatMGA(kpis.revenuePaid), tone: 'text-emerald-700', span: true },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className={`bg-white border border-slate-200 rounded-xl p-4 ${item.span ? 'col-span-2' : ''}`}
+                >
+                  <div className="text-xs text-slate-500">{item.label}</div>
+                  <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${item.tone}`}>
+                    {item.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 4 Charts Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[
+                { title: 'Colis par statut', items: chartData.byStatus, color: 'bg-emerald-700' },
+                { title: 'Colis par destination', items: chartData.byDest, color: 'bg-slate-800' },
+                { title: 'Colis par agence de départ', items: chartData.byOrigin, color: 'bg-amber-600' },
+                { title: 'Volume par jour', items: chartData.byDay, color: 'bg-emerald-600' },
+              ].map((chart) => {
+                const maxVal = Math.max(1, ...chart.items.map(([, v]) => v));
+                return (
+                  <div key={chart.title} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                    <h2 className="text-sm font-bold text-slate-900">{chart.title}</h2>
+                    {chart.items.length === 0 ? (
+                      <p className="text-xs text-slate-500">Aucune donnée disponible.</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {chart.items.map(([label, val]) => (
+                          <div key={label} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-700 truncate pr-2">{label}</span>
+                              <span className="font-mono font-semibold text-slate-900 tabular-nums">{val}</span>
+                            </div>
+                            <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full ${chart.color} rounded-full`}
+                                style={{ width: `${Math.round((val / maxVal) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 4.2 & 4.3 GESTION DES COLIS */}
+        {section === 'parcels' && (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex-1 flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Rechercher par code, nom, téléphone, destination..."
+                  className="flex-1 min-w-[220px] px-3.5 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
+                />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
+                >
+                  <option value="all">Tous statuts</option>
+                  {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
+                    <option key={k} value={k}>{m.shortLabel}</option>
+                  ))}
+                </select>
+                <select
+                  value={destFilter}
+                  onChange={(e) => setDestFilter(e.target.value)}
+                  className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
+                >
+                  <option value="all">Toutes destinations</option>
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.city}</option>
+                  ))}
+                </select>
+                <label className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={showArchived}
+                    onChange={(e) => setShowArchived(e.target.checked)}
+                    className="accent-emerald-700"
+                  />
+                  Archivés
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={openCreateParcelModal}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px] shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Nouveau colis
+              </button>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs text-slate-500">
+                    <th className="py-3 px-4 font-semibold">Code</th>
+                    <th className="py-3 px-4 font-semibold">Trajet</th>
+                    <th className="py-3 px-4 font-semibold">Expéditeur / Destinataire</th>
+                    <th className="py-3 px-4 font-semibold text-right">Poids</th>
+                    <th className="py-3 px-4 font-semibold text-right">Tarif</th>
+                    <th className="py-3 px-4 font-semibold">Statut</th>
+                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredParcels.map((p) => {
+                    const meta = PARCEL_STATUS_META[p.status];
+                    return (
+                      <tr key={p.trackingCode} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                          {p.trackingCode}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">
+                          {p.originAgencyName} → {p.destinationAgencyName}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">
+                          <div>{p.senderName} → {p.recipientName}</div>
+                          <div className="font-mono text-slate-500 tabular-nums">{p.recipientPhone}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-right tabular-nums text-xs">
+                          {p.weightKg} kg
+                        </td>
+                        <td className="py-3 px-4 font-mono text-right tabular-nums text-xs">
+                          <div>{formatMGA(p.priceMGA)}</div>
+                          <div className="text-slate-500">{PAYMENT_STATUS_LABELS[p.paymentStatus]}</div>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-medium">
+                          <span
+                            className={
+                              meta.tone === 'emerald'
+                                ? 'text-emerald-700'
+                                : meta.tone === 'crimson'
+                                ? 'text-rose-700'
+                                : meta.tone === 'amber'
+                                ? 'text-amber-700'
+                                : 'text-slate-700'
+                            }
+                          >
+                            {meta.shortLabel}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => void openParcelDetail(p)}
+                            className="text-xs font-semibold text-emerald-700 hover:underline px-2 py-1"
+                          >
+                            Détails
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditParcelModal(p)}
+                            className="text-xs font-medium text-slate-700 hover:text-slate-900 px-2 py-1"
+                          >
+                            Modifier
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLabelParcel(p)}
+                            className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1"
+                          >
+                            Étiquette
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredParcels.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                        Aucun colis ne correspond à vos critères.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 4.4 GESTION DES AGENTS & ROLES */}
+        {section === 'agents' && (
+          <div className="space-y-6">
+            {/* Role Simulation / Visualization Card */}
+            <div className="bg-emerald-950 text-white rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-emerald-400" />
+                    Visualisation & simulation par rôle
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Testez instantanément l&apos;interface et les permissions exactes de n&apos;importe quel rôle existant.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={simRoleSelect}
+                    onChange={(e) => setSimRoleSelect(e.target.value as UserRole)}
+                    aria-label="Choisir le rôle à simuler"
+                    className="px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white min-h-[38px]"
+                  >
+                    {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={simAgencySelect}
+                    onChange={(e) => setSimAgencySelect(e.target.value)}
+                    aria-label="Choisir l'agence à simuler"
+                    className="px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white min-h-[38px]"
+                  >
+                    {agencies.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.city}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewAgencyId(simAgencySelect);
+                      setPreviewRole(simRoleSelect);
+                      notify(`Simulation du rôle « ${ROLE_LABELS[simRoleSelect]} » activée.`, 'info');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl min-h-[38px]"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Visualiser ce rôle
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Special Agent / Admin Portal Links */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Link2 className="w-4 h-4 text-emerald-700" />
+                    Liens d&apos;accès spéciaux (Agent & Admin)
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    La page d&apos;accueil publique masque ces espaces. Toute personne s&apos;inscrivant via le lien Agent devient Agent ; via le lien Admin devient Administrateur.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(portalAccessList.length > 0
+                  ? portalAccessList
+                  : [
+                      { id: 'agent-rn5', role: 'agent' as const, label: 'Portail Spécial Agent', enabled: true },
+                      { id: 'admin-rn5', role: 'admin' as const, label: 'Portail Spécial Administration', enabled: true },
+                    ]
+                ).map((pa) => {
+                  const fullUrl = `${window.location.origin}/${pa.id}`;
+                  return (
+                    <div key={pa.id} className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm font-bold text-slate-900">{pa.label}</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void savePortalAccess({
+                              id: pa.id,
+                              role: pa.role,
+                              label: pa.label,
+                              enabled: !pa.enabled,
+                            }).then(() => {
+                              notify(`Lien ${pa.id} ${!pa.enabled ? 'activé' : 'désactivé'}.`);
+                              void loadAllData();
+                            });
+                          }}
+                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg ${
+                            pa.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {pa.enabled ? 'Actif' : 'Désactivé'}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={fullUrl}
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(fullUrl);
+                            setCopiedPortalId(pa.id);
+                            notify(`Lien ${pa.label} copié dans le presse-papiers.`, 'info');
+                            setTimeout(() => setCopiedPortalId(null), 2000);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-lg min-h-[34px] shrink-0"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          {copiedPortalId === pa.id ? 'Copié' : 'Copier'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Utilisateurs, Agents & Permissions ({users.length})</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ajoutez ou modifiez les fiches agents (téléphone, matricule, poste, PIN, adresse, notes), activez/désactivez, bloquez ou supprimez.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={agentSearch}
+                    onChange={(e) => setAgentSearch(e.target.value)}
+                    placeholder="Rechercher nom, matricule, tél..."
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-xl min-h-[40px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={openAddAgentModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px] whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Ajouter agent / membre
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {users
+                  .filter((u) => {
+                    const q = agentSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      u.displayName.toLowerCase().includes(q) ||
+                      u.email.toLowerCase().includes(q) ||
+                      (u.phone || '').toLowerCase().includes(q) ||
+                      (u.badgeNumber || '').toLowerCase().includes(q) ||
+                      (u.jobTitle || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((u) => {
+                    const isSelf = u.uid === firebaseUser.uid;
+                    const isSuper = u.role === 'super_admin';
+                    return (
+                      <div key={u.uid} className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70">
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-900 text-sm">{u.displayName}</span>
+                            {u.badgeNumber && (
+                              <span className="font-mono text-[11px] px-2 py-0.5 bg-slate-100 text-slate-700 rounded">
+                                {u.badgeNumber}
+                              </span>
+                            )}
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                u.status === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : u.status === 'blocked'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {u.status === 'active' ? 'Activé' : u.status === 'blocked' ? 'Bloqué' : 'Désactivé'}
+                            </span>
+                            {u.jobTitle && (
+                              <span className="text-xs text-slate-600">· {u.jobTitle}</span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>{u.email}</span>
+                            {u.phone && <span className="font-mono tabular-nums">Tél : {u.phone}</span>}
+                            {u.pinCode && <span className="font-mono">PIN : {u.pinCode}</span>}
+                            {u.address && <span>Adresse : {u.address}</span>}
+                          </div>
+                          {u.notes && <div className="text-xs text-slate-500 italic">{u.notes}</div>}
+                          <div className="text-[11px] text-slate-400 tabular-nums">
+                            {u.lastDevice || 'Web'} · Dernière activité : {formatDateTime(u.lastLoginAt)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <select
+                            value={u.role}
+                            aria-label={`Rôle de ${u.displayName}`}
+                            onChange={(e) => {
+                              const role = e.target.value as UserRole;
+                              void updateUserProfileAdmin(u.uid, { role }).then(() => {
+                                notify(`Rôle mis à jour pour ${u.displayName}`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
+                          >
+                            {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
+                              <option key={k} value={k}>{lbl}</option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={u.agencyId || ''}
+                            aria-label={`Agence de ${u.displayName}`}
+                            onChange={(e) => {
+                              const ag = agencies.find((a) => a.id === e.target.value);
+                              void updateUserProfileAdmin(u.uid, {
+                                agencyId: ag?.id || '',
+                                agencyName: ag?.name || '',
+                              }).then(() => {
+                                notify(`Agence mise à jour pour ${u.displayName}`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
+                          >
+                            <option value="">Aucune agence</option>
+                            {agencies.map((a) => (
+                              <option key={a.id} value={a.id}>{a.city}</option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => openEditAgentModal(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[36px]"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Modifier
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isSelf}
+                            onClick={() => {
+                              const nextStatus = u.status === 'active' ? 'inactive' : 'active';
+                              void updateUserProfileAdmin(u.uid, { status: nextStatus }).then(() => {
+                                notify(`${u.displayName} : ${nextStatus === 'active' ? 'Activé' : 'Désactivé'}.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg min-h-[36px] disabled:opacity-40 ${
+                              u.status === 'active'
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            {u.status === 'active' ? 'Désactiver' : 'Activer'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isSelf}
+                            onClick={() => {
+                              const nextStatus = u.status === 'blocked' ? 'active' : 'blocked';
+                              void updateUserProfileAdmin(u.uid, { status: nextStatus }).then(() => {
+                                notify(`${u.displayName} : ${nextStatus === 'blocked' ? 'Bloqué' : 'Débloqué'}.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg min-h-[36px] disabled:opacity-40 ${
+                              u.status === 'blocked'
+                                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {u.status === 'blocked' ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                            {u.status === 'blocked' ? 'Débloquer' : 'Bloquer'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewAgencyId(u.agencyId || 'antananarivo');
+                              setPreviewRole(u.role);
+                            }}
+                            title="Simuler ce rôle"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg min-h-[36px]"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Simuler
+                          </button>
+
+                          {!isSelf && !isSuper && (
+                            confirmDeleteUserId === u.uid ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void deleteUserProfileAdmin(u.uid).then(() => {
+                                    setConfirmDeleteUserId(null);
+                                    notify(`Membre ${u.displayName} supprimé.`);
+                                    void loadAllData();
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg min-h-[36px]"
+                              >
+                                Confirmer ?
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(u.uid)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[36px]"
+                                aria-label={`Supprimer ${u.displayName}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <History className="w-4 h-4 text-emerald-700" />
+                Journal récent d&apos;activité & scans
+              </div>
+              <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                {logs.map((l) => (
+                  <div key={l.id} className="py-2.5 flex items-center justify-between text-xs gap-4">
+                    <div>
+                      <span className="font-semibold text-slate-900">{l.actorName}</span>
+                      {' · '}
+                      <span className="text-slate-600">{l.action}</span>
+                      {l.deviceInfo ? <span className="text-slate-400"> ({l.deviceInfo})</span> : null}
+                    </div>
+                    <span className="font-mono text-slate-500 tabular-nums shrink-0">
+                      {formatDateTime(l.createdAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4.5 GESTION DES AGENCES */}
+        {section === 'agencies' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Agences &amp; points de passage</h2>
+                <p className="text-xs text-slate-500">
+                  Modifiez les informations en pop-up, bloquez, débloquez, ajoutez ou supprimez les agences du réseau.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={agencySearch}
+                  onChange={(e) => setAgencySearch(e.target.value)}
+                  placeholder="Rechercher ville, code ou nom..."
+                  className="px-3 py-2 text-xs border border-slate-300 rounded-xl min-h-[40px] w-56"
+                />
+                <button
+                  type="button"
+                  onClick={openAddAgencyModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+                >
+                  <Plus className="w-4 h-4" />
+                  Ajouter une agence
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {agencies
+                .filter((ag) => {
+                  const q = agencySearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    ag.name.toLowerCase().includes(q) ||
+                    ag.city.toLowerCase().includes(q) ||
+                    ag.code.toLowerCase().includes(q) ||
+                    (ag.managerName || '').toLowerCase().includes(q)
+                  );
+                })
+                .map((ag) => (
+                  <div key={ag.id} className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-mono font-semibold text-emerald-700">
+                            Point {ag.corridorOrder} · {ag.code}
+                          </div>
+                          <div className="font-bold text-slate-900 text-base">
+                            {ag.name}
+                          </div>
+                          <div className="text-xs text-slate-500">Ville : {ag.city}</div>
+                        </div>
+                        <span
+                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg shrink-0 ${
+                            ag.isBlocked
+                              ? 'bg-rose-50 text-rose-800'
+                              : ag.isActive
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {ag.isBlocked ? 'Bloquée' : ag.isActive ? 'Active' : 'Désactivée'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600">{ag.address || 'Adresse non renseignée'}</div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        Horaires : {ag.openingHours || '07h00 – 17h30'} ({ag.openDays || 'Lun – Sam'}) · Tél : {ag.phone || '—'}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Responsable : <span className="font-medium text-slate-700">{ag.managerName || 'À attribuer'}</span>
+                      </div>
+                      {ag.isBlocked && ag.blockReason && (
+                        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                          Motif blocage : {ag.blockReason}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openEditAgencyModal(ag)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[34px]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Modifier
+                      </button>
+
+                      {!ag.isBlocked && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void saveAgency({ ...ag, isActive: !ag.isActive }, false).then(() => {
+                              notify(`Agence ${ag.city} ${!ag.isActive ? 'activée' : 'désactivée'}.`);
+                              void loadAllData();
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg min-h-[34px] ${
+                            ag.isActive
+                              ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          }`}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          {ag.isActive ? 'Désactiver' : 'Activer'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextBlocked = !ag.isBlocked;
+                          void saveAgency(
+                            {
+                              ...ag,
+                              isBlocked: nextBlocked,
+                              isActive: nextBlocked ? false : true,
+                              blockReason: nextBlocked ? ag.blockReason || "Suspendue par l'administration" : '',
+                            },
+                            false
+                          ).then(() => {
+                            notify(nextBlocked ? `Agence ${ag.city} bloquée.` : `Agence ${ag.city} débloquée.`);
+                            void loadAllData();
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg min-h-[34px] ${
+                          ag.isBlocked
+                            ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        {ag.isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {ag.isBlocked ? 'Débloquer' : 'Bloquer'}
+                      </button>
+
+                      {confirmDeleteAgencyId === ag.id ? (
+                        <div className="inline-flex items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteAgency(ag.id).then(() => {
+                                setConfirmDeleteAgencyId(null);
+                                notify(`Agence ${ag.city} supprimée.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg min-h-[34px]"
+                          >
+                            Confirmer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAgencyId(null)}
+                            className="px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg min-h-[34px]"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteAgencyId(ag.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[34px] ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Supprimer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* 4.6 GESTION DES VEHICULES */}
+        {section === 'vehicles' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Flotte &amp; véhicules</h2>
+                <p className="text-xs text-slate-500">Gérez les fourgons, camions et taxis-brousse partenaires.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVehicleModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px]"
+              >
+                <Plus className="w-4 h-4" />
+                Enregistrer un véhicule
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {vehicles.map((v) => {
+                const loadedParcels = parcels.filter((p) => p.assignedVehicleId === v.id && p.status !== 'livre' && !p.isArchived);
+                const isVehicleActive = v.isActive !== false;
+                return (
+                  <div
+                    key={v.id}
+                    className={`bg-white border rounded-2xl p-5 flex flex-col justify-between gap-3 ${
+                      isVehicleActive ? 'border-slate-200' : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-base text-slate-900">{v.plateNumber}</span>
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                                isVehicleActive ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {isVehicleActive ? 'Actif' : 'Désactivé'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">{v.model || v.type} · Capacité {v.capacityKg} kg</div>
+                        </div>
+                        <select
+                          value={v.status}
+                          onChange={(e) => {
+                            const st = e.target.value as Vehicle['status'];
+                            void saveVehicle({ ...v, status: st }, false).then(() => {
+                              notify(`Véhicule ${v.plateNumber} -> ${st}`);
+                              void loadAllData();
+                            });
+                          }}
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white shrink-0"
+                        >
+                          <option value="at_agency">En agence</option>
+                          <option value="in_transit">En transit</option>
+                          <option value="maintenance">Maintenance</option>
+                        </select>
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        Chauffeur : {v.driverName || '—'} ({v.driverPhone || '—'})
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        Colis chargés : <span className="font-bold text-slate-900">{loadedParcels.length}</span>
+                        {v.gpsDeviceId ? ` · Boîtier GPS prêt : ${v.gpsDeviceId}` : ' · GPS V2 prêt'}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextActive = !isVehicleActive;
+                          void saveVehicle({ ...v, isActive: nextActive }, false).then(() => {
+                            notify(`Véhicule ${v.plateNumber} ${nextActive ? 'activé' : 'désactivé'}.`);
+                            void loadAllData();
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg min-h-[34px] ${
+                          isVehicleActive
+                            ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        {isVehicleActive ? 'Désactiver' : 'Activer'}
+                      </button>
+
+                      {confirmDeleteVehicleId === v.id ? (
+                        <div className="inline-flex items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteVehicle(v.id).then(() => {
+                                setConfirmDeleteVehicleId(null);
+                                notify(`Véhicule ${v.plateNumber} supprimé.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg min-h-[34px]"
+                          >
+                            Confirmer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteVehicleId(null)}
+                            className="px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg min-h-[34px]"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVehicleId(v.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[34px] ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Supprimer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 4.7 GESTION DES CLIENTS */}
+        {section === 'customers' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Annuaire des clients ({customers.length})</h2>
+                  <p className="text-xs text-slate-500">Ajoutez, modifiez, bloquez ou supprimez des fiches clients.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={custSearch}
+                    onChange={(e) => setCustSearch(e.target.value)}
+                    placeholder="Rechercher nom, tél, email..."
+                    className="px-3.5 py-2 text-sm border border-slate-300 rounded-xl min-h-[40px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={openAddCustomerModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px] whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Ajouter client
+                  </button>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {customers
+                  .filter(
+                    (c) =>
+                      !custSearch ||
+                      c.fullName.toLowerCase().includes(custSearch.toLowerCase()) ||
+                      c.phone.toLowerCase().includes(custSearch.toLowerCase()) ||
+                      (c.email || '').toLowerCase().includes(custSearch.toLowerCase())
+                  )
+                  .map((c) => (
+                    <div key={c.id} className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 text-sm">{c.fullName}</span>
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                              c.isBlocked ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {c.isBlocked ? 'Bloqué' : 'Actif'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                          <span className="font-mono">{c.phone}</span>
+                          {c.email && <span>{c.email}</span>}
+                          <span>{c.address || 'Adresse non renseignée'}</span>
+                          <span>· {c.totalParcels || 0} envois</span>
+                        </div>
+                        {c.notes && <div className="text-xs text-slate-500 italic">{c.notes}</div>}
+                        {c.isBlocked && c.blockReason && (
+                          <div className="text-xs text-rose-700">Motif blocage : {c.blockReason}</div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditCustomerModal(c)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[36px]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Modifier
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void saveCustomer(
+                              {
+                                ...c,
+                                isBlocked: !c.isBlocked,
+                                blockReason: !c.isBlocked ? c.blockReason || 'Blocage administratif' : '',
+                              },
+                              false
+                            ).then(() => {
+                              notify(c.isBlocked ? 'Client débloqué.' : 'Client bloqué.');
+                              void loadAllData();
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg min-h-[36px] ${
+                            c.isBlocked
+                              ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          {c.isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          {c.isBlocked ? 'Débloquer' : 'Bloquer'}
+                        </button>
+                        {confirmDeleteCustId === c.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteCustomer(c.id).then(() => {
+                                setConfirmDeleteCustId(null);
+                                notify(`Client ${c.fullName} supprimé.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg min-h-[36px]"
+                          >
+                            Confirmer ?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCustId(c.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[36px]"
+                            aria-label={`Supprimer ${c.fullName}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Supprimer
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                {customers.length === 0 && (
+                  <p className="py-6 text-sm text-slate-500 text-center">Aucun client enregistré.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4.8 TARIFS & PAIEMENTS */}
+        {section === 'tariffs' && (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Grilles tarifaires ({tariffs.length})</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ajoutez autant de grilles de prix que nécessaire, modifiez les montants et cliquez sur &laquo; Valider &raquo; pour enregistrer.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openAddTariffModal}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px] self-start sm:self-auto"
+                >
+                  <Plus className="w-4 h-4" />
+                  Ajouter une grille de prix
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {tariffs.map((t) => {
+                  const draft = tariffDrafts[t.id] || t;
+                  const updateDraft = (patch: Partial<Tariff>) => {
+                    setTariffDrafts((prev) => ({
+                      ...prev,
+                      [t.id]: { ...(prev[t.id] || t), ...patch },
+                    }));
+                  };
+                  return (
+                    <div key={t.id} className="py-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-sm text-slate-900">{draft.label}</span>
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                draft.isActive !== false
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {draft.isActive !== false ? 'Actif' : 'Masqué'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                            Base : {formatMGA(draft.basePriceMGA)} · Kilo : {formatMGA(draft.pricePerKgMGA)} · Fragile : +{formatMGA(draft.fragileSurchargeMGA || 0)} · Vol : {formatMGA(draft.pricePerVolumeM3MGA || 0)}/m³
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditTariffModal(draft)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[36px]"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Modifier tout
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void saveTariff(draft).then(() => {
+                                notify(`Grille « ${draft.label} » validée et enregistrée.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg min-h-[36px]"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Valider
+                          </button>
+                          {confirmDeleteTariffId === t.id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void deleteTariff(t.id).then(() => {
+                                  setConfirmDeleteTariffId(null);
+                                  notify(`Grille ${t.label} supprimée.`);
+                                  void loadAllData();
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg min-h-[36px]"
+                            >
+                              Confirmer ?
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTariffId(t.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[36px]"
+                              aria-label={`Supprimer ${t.label}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Base (MGA)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={draft.basePriceMGA}
+                            onChange={(e) => updateDraft({ basePriceMGA: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Par kg (MGA)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={draft.pricePerKgMGA}
+                            onChange={(e) => updateDraft({ pricePerKgMGA: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Fragile (+MGA)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={draft.fragileSurchargeMGA || 0}
+                            onChange={(e) => updateDraft({ fragileSurchargeMGA: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Promo (%)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={90}
+                            value={draft.promoDiscountPercent || 0}
+                            onChange={(e) => updateDraft({ promoDiscountPercent: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Délai (heures)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={draft.estimatedHours || 24}
+                            onChange={(e) => updateDraft({ estimatedHours: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4.9 RAPPORTS & LITIGES */}
+        {section === 'reports' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Rapports & Exports</h2>
+                  <p className="text-xs text-slate-500">Filtrez par période, agence et destination puis exportez.</p>
+                </div>
+                <div className="flex flex-wrap gap-2 no-print">
+                  <button
+                    type="button"
+                    onClick={() => exportCsvOrExcel('csv')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl min-h-[40px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportCsvOrExcel('xls')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl min-h-[40px]"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const reportRows = parcels.filter((p) => {
+                        if (repAgency !== 'all' && p.originAgencyId !== repAgency) return false;
+                        if (repDest !== 'all' && p.destinationAgencyId !== repDest) return false;
+                        return true;
+                      });
+                      downloadAdminReportPdf({
+                        parcels: reportRows,
+                        deliveredCount: kpis.delivered,
+                        delayedCount: kpis.delayed,
+                        alertCount: kpis.lostOrAlert,
+                        revenuePaidMGA: kpis.revenuePaid,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl min-h-[40px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Télécharger PDF
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select value={repDays} onChange={(e) => setRepDays(Number(e.target.value))} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
+                  <option value={7}>7 derniers jours</option>
+                  <option value={30}>30 derniers jours</option>
+                  <option value={365}>Année en cours</option>
+                </select>
+                <select value={repAgency} onChange={(e) => setRepAgency(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
+                  <option value="all">Toutes agences départ</option>
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+                <select value={repDest} onChange={(e) => setRepDest(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
+                  <option value="all">Toutes destinations</option>
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                <div className="p-3 bg-slate-50 rounded-xl">
+                  <div className="text-xs text-slate-500">Livrés à temps</div>
+                  <div className="text-xl font-bold font-mono text-emerald-700 tabular-nums">{kpis.delivered}</div>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl">
+                  <div className="text-xs text-slate-500">En retard</div>
+                  <div className="text-xl font-bold font-mono text-amber-700 tabular-nums">{kpis.delayed}</div>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl">
+                  <div className="text-xs text-slate-500">Perdus / Incidents</div>
+                  <div className="text-xl font-bold font-mono text-rose-700 tabular-nums">{kpis.lostOrAlert}</div>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl">
+                  <div className="text-xs text-slate-500">Revenus payés</div>
+                  <div className="text-xl font-bold font-mono text-slate-900 tabular-nums">{formatMGA(kpis.revenuePaid)}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Litiges */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center gap-2 text-base font-bold text-slate-900">
+                <ShieldAlert className="w-5 h-5 text-amber-600" />
+                Litiges & réclamations clients ({disputes.length})
+              </div>
+              {disputes.length === 0 ? (
+                <p className="text-sm text-slate-500">Aucun litige signalé pour l&apos;instant.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {disputes.map((d) => {
+                    const replyValue = disputeReplyDrafts[d.id] ?? '';
+                    const actorName = profile?.displayName || firebaseUser.displayName || 'Admin';
+                    return (
+                      <div key={d.id} className="py-4 space-y-3">
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                          <div className="space-y-1 flex-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span className="font-mono font-bold text-slate-900">{d.trackingCode}</span>
+                              <span>· {d.reporterName} ({d.reporterPhone || '—'})</span>
+                              <span>· {d.reason}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold ${
+                                  d.status === 'resolu'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : d.status === 'rejete'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : d.status === 'en_cours'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-800'
+                                }`}
+                              >
+                                {d.status === 'resolu'
+                                  ? 'Résolu'
+                                  : d.status === 'rejete'
+                                  ? 'Rejeté'
+                                  : d.status === 'en_cours'
+                                  ? 'En cours'
+                                  : 'Ouvert'}
+                              </span>
+                            </div>
+                            <p className="text-sm text-slate-800">{d.description}</p>
+                            {d.resolutionNote && (
+                              <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950">
+                                <span className="font-semibold">
+                                  Réponse {d.resolvedByName ? `(${d.resolvedByName})` : 'administration'} :{' '}
+                                </span>
+                                {d.resolutionNote}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Quick reactions preserved (buttons + select) */}
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateDisputeStatus(
+                                  d.id,
+                                  'en_cours',
+                                  d.resolutionNote || `Pris en charge par ${actorName}`,
+                                  firebaseUser.uid,
+                                  actorName
+                                ).then(() => {
+                                  notify(`Litige ${d.trackingCode} -> En cours`);
+                                  void loadAllData();
+                                });
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg min-h-[34px]"
+                            >
+                              En cours
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateDisputeStatus(
+                                  d.id,
+                                  'resolu',
+                                  d.resolutionNote || `Résolu par ${actorName}`,
+                                  firebaseUser.uid,
+                                  actorName
+                                ).then(() => {
+                                  notify(`Litige ${d.trackingCode} -> Résolu`);
+                                  void loadAllData();
+                                });
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 rounded-lg min-h-[34px]"
+                            >
+                              Résolu
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateDisputeStatus(
+                                  d.id,
+                                  'rejete',
+                                  d.resolutionNote || `Rejeté par ${actorName}`,
+                                  firebaseUser.uid,
+                                  actorName
+                                ).then(() => {
+                                  notify(`Litige ${d.trackingCode} -> Rejeté`);
+                                  void loadAllData();
+                                });
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-900 rounded-lg min-h-[34px]"
+                            >
+                              Rejeter
+                            </button>
+                            <select
+                              value={d.status}
+                              aria-label={`Statut du litige ${d.trackingCode}`}
+                              onChange={(e) => {
+                                const st = e.target.value as Dispute['status'];
+                                void updateDisputeStatus(
+                                  d.id,
+                                  st,
+                                  d.resolutionNote || `Traité par ${actorName}`,
+                                  firebaseUser.uid,
+                                  actorName
+                                ).then(() => {
+                                  notify(`Litige ${d.id} -> ${st}`);
+                                  void loadAllData();
+                                });
+                              }}
+                              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[34px]"
+                            >
+                              <option value="ouvert">Ouvert</option>
+                              <option value="en_cours">En cours</option>
+                              <option value="resolu">Résolu</option>
+                              <option value="rejete">Rejeté</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Textual Reply Form */}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!replyValue.trim()) return;
+                            const nextStatus = d.status === 'ouvert' ? 'en_cours' : d.status;
+                            void updateDisputeStatus(
+                              d.id,
+                              nextStatus,
+                              replyValue.trim(),
+                              firebaseUser.uid,
+                              actorName
+                            ).then(() => {
+                              setDisputeReplyDrafts((prev) => ({ ...prev, [d.id]: '' }));
+                              notify(`Réponse envoyée pour le litige ${d.trackingCode}.`);
+                              void loadAllData();
+                            });
+                          }}
+                          className="flex flex-col sm:flex-row gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={replyValue}
+                            onChange={(e) =>
+                              setDisputeReplyDrafts((prev) => ({ ...prev, [d.id]: e.target.value }))
+                            }
+                            placeholder="Écrire une réponse textuelle au client (ex. Colis localisé à Toamasina, livraison prévue demain)..."
+                            className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 min-h-[38px]"
+                          />
+                          <button
+                            type="submit"
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-xl min-h-[38px] whitespace-nowrap"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Envoyer la réponse
+                          </button>
+                        </form>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Parcel Detail & Audit Drawer */}
+      {selectedParcel && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex justify-end">
+          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto p-6 space-y-6 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-4">
+              <div>
+                <div className="font-mono text-xl font-bold text-slate-900">{selectedParcel.trackingCode}</div>
+                <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  Reçu {selectedParcel.receiptNumber} · Créé le {formatDateTime(selectedParcel.createdAt)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedParcel(null)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-xl">
+              <div><span className="text-slate-500">Départ :</span> <span className="font-semibold">{selectedParcel.originAgencyName}</span></div>
+              <div><span className="text-slate-500">Destination :</span> <span className="font-semibold">{selectedParcel.destinationAgencyName}</span></div>
+              <div><span className="text-slate-500">Expéditeur :</span> <span className="font-semibold">{selectedParcel.senderName} ({selectedParcel.senderPhone})</span></div>
+              <div><span className="text-slate-500">Destinataire :</span> <span className="font-semibold">{selectedParcel.recipientName} ({selectedParcel.recipientPhone})</span></div>
+              <div><span className="text-slate-500">Contenu :</span> <span className="font-semibold">{selectedParcel.contentDescription}</span></div>
+              <div><span className="text-slate-500">Poids / Nb :</span> <span className="font-semibold tabular-nums">{selectedParcel.weightKg} kg · {selectedParcel.parcelCount} colis</span></div>
+              <div><span className="text-slate-500">Tarif :</span> <span className="font-mono font-bold tabular-nums">{formatMGA(selectedParcel.priceMGA)} ({PAYMENT_STATUS_LABELS[selectedParcel.paymentStatus]})</span></div>
+              <div><span className="text-slate-500">Véhicule :</span> <span className="font-mono">{selectedParcel.assignedVehiclePlate || 'Non affecté'}</span></div>
+            </div>
+
+            {/* Quick Actions: Edit, PDF Movements, Label, Notifications, Mobile Money */}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => openEditParcelModal(selectedParcel)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-900 rounded-xl min-h-[40px]"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Modifier la fiche
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintMovementsParcel({ parcel: selectedParcel, events: selectedEvents })}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl min-h-[40px]"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Mouvements PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => setLabelParcel(selectedParcel)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-xl min-h-[40px]"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Étiquette QR & Code-barres
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSendTrackingNotification('whatsapp')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-50 text-emerald-900 hover:bg-emerald-100 rounded-xl min-h-[40px]"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Lien WhatsApp
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSendTrackingNotification('sms')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 text-slate-800 rounded-xl min-h-[40px]"
+              >
+                Envoyer SMS
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleInitMobileMoney('mvola')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 text-slate-800 rounded-xl min-h-[40px]"
+              >
+                MVola API
+              </button>
+            </div>
+
+            {notifResult && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1.5">
+                <div>{notifResult.preview}</div>
+                {notifResult.waLink && (
+                  <a
+                    href={notifResult.waLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block font-semibold underline"
+                  >
+                    Ouvrir dans WhatsApp
+                  </a>
+                )}
+              </div>
+            )}
+
+            {mmResult && (
+              <div className="p-3 bg-slate-100 rounded-xl text-xs font-mono text-slate-800">
+                {mmResult}
+              </div>
+            )}
+
+            {/* Delivery proof images if present */}
+            {(selectedParcel.deliveryPhotoDataUrl || selectedParcel.recipientSignatureDataUrl) && (
+              <div className="grid grid-cols-2 gap-3">
+                {selectedParcel.deliveryPhotoDataUrl && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-700 mb-1">Photo de livraison</div>
+                    <img src={selectedParcel.deliveryPhotoDataUrl} alt="Livraison" className="rounded-xl border border-slate-200 max-h-40 object-cover" />
+                  </div>
+                )}
+                {selectedParcel.recipientSignatureDataUrl && (
+                  <div>
+                    <div className="text-xs font-semibold text-slate-700 mb-1">Signature réceptionnaire</div>
+                    <img src={selectedParcel.recipientSignatureDataUrl} alt="Signature" className="rounded-xl border border-slate-200 max-h-40 bg-slate-50" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Manual Override Form with Mandatory Justification */}
+            {hasPermission(effectiveRole, 'override_status') && (
+              <form onSubmit={handleManualOverride} className="border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-bold text-slate-900">Modification manuelle du statut (justification obligatoire)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={overrideStatus}
+                    onChange={(e) => setOverrideStatus(e.target.value as ParcelStatus)}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  >
+                    {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
+                      <option key={k} value={k}>{m.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={overrideAgencyId}
+                    onChange={(e) => setOverrideAgencyId(e.target.value)}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  >
+                    {agencies.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  required
+                  minLength={5}
+                  value={overrideJustification}
+                  onChange={(e) => setOverrideJustification(e.target.value)}
+                  placeholder="Justification obligatoire de la correction..."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void archiveOrDeleteParcel(selectedParcel.trackingCode, 'archive', {
+                          uid: firebaseUser.uid,
+                          displayName: profile?.displayName || 'Admin',
+                          role: effectiveRole,
+                        }).then(() => {
+                          setSelectedParcel(null);
+                          notify('Colis archivé.');
+                          void loadAllData();
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Archiver
+                    </button>
+                    {hasPermission(effectiveRole, 'delete_parcel') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void archiveOrDeleteParcel(selectedParcel.trackingCode, 'delete', {
+                            uid: firebaseUser.uid,
+                            displayName: profile?.displayName || 'Super Admin',
+                            role: effectiveRole,
+                          }).then(() => {
+                            setSelectedParcel(null);
+                            notify('Colis supprimé définitivement.');
+                            void loadAllData();
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 text-xs text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Supprimer
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                  >
+                    Appliquer la correction
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Full Audit Trail */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-slate-900">Historique complet & traçabilité agent</h4>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl px-4">
+                {selectedEvents.map((ev) => (
+                  <div key={ev.id} className="py-3 text-xs space-y-0.5">
+                    <div className="flex items-center justify-between font-semibold text-slate-900">
+                      <span>{ev.statusLabel}</span>
+                      <span className="font-mono text-slate-500 tabular-nums">{formatDateTime(ev.createdAt)}</span>
+                    </div>
+                    <div className="text-slate-600">
+                      {ev.checkpointName} · Agent : {ev.actorName} ({ev.actorRole}) · {ev.scanMethod.toUpperCase()}
+                    </div>
+                    {ev.justification && <div className="text-amber-800">Justification : {ev.justification}</div>}
+                    {ev.note && <div className="text-slate-500">{ev.note}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Parcel Pop-up Modal (Well-fitted, scrollable inner body, zero overflow) */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleAdminSaveParcel}
+            className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {editingParcel
+                    ? `Modifier le colis ${editingParcel.trackingCode}`
+                    : 'Enregistrer un colis (Administration)'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {editingParcel
+                    ? 'Mettez à jour les coordonnées, le contenu, le véhicule ou le règlement.'
+                    : 'Numérotation journalière automatique YYMMDD-XXXX (1 à 5000).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateModal(false);
+                  setEditingParcel(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center hover:bg-slate-100 rounded-lg text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence départ</label>
+                <select value={cOrigin} onChange={(e) => setCOrigin(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {agencies.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence destination</label>
+                <select value={cDest} onChange={(e) => setCDest(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {agencies.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Véhicule affecté</label>
+                <select value={cVehicleId} onChange={(e) => setCVehicleId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  <option value="">Non affecté</option>
+                  {vehicles
+                    .filter((v) => v.isActive !== false || v.id === cVehicleId)
+                    .map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.plateNumber} ({v.driverName})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet expéditeur</label>
+                <input required value={cSender} onChange={(e) => setCSender(e.target.value)} placeholder="Nom expéditeur" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone expéditeur</label>
+                <input required value={cSenderPhone} onChange={(e) => setCSenderPhone(e.target.value)} placeholder="+261 ..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Point de retrait</label>
+                <input value={cPickup} onChange={(e) => setCPickup(e.target.value)} placeholder="Point de retrait" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet destinataire</label>
+                <input required value={cRecipient} onChange={(e) => setCRecipient(e.target.value)} placeholder="Nom destinataire" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone destinataire</label>
+                <input required value={cRecipientPhone} onChange={(e) => setCRecipientPhone(e.target.value)} placeholder="+261 ..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adresse de livraison</label>
+                <input value={cAddress} onChange={(e) => setCAddress(e.target.value)} placeholder="Adresse livraison" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Description du contenu</label>
+                <input required value={cContent} onChange={(e) => setCContent(e.target.value)} placeholder="Contenu détaillé" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dimensions (L×l×H)</label>
+                <input value={cDims} onChange={(e) => setCDims(e.target.value)} placeholder="40x30x25" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre de colis</label>
+                <input type="number" min={1} value={cCount} onChange={(e) => setCCount(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Poids (kg)</label>
+                <input type="number" min={0.5} step={0.5} value={cWeight} onChange={(e) => setCWeight(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Valeur déclarée (MGA)</label>
+                <input type="number" min={0} step={10000} value={cDeclared} onChange={(e) => setCDeclared(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
+                <select value={cMode} onChange={(e) => setCMode(e.target.value as TransportMode)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de paiement</label>
+                <select value={cPayMethod} onChange={(e) => setCPayMethod(e.target.value as PaymentMethod)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Statut paiement</label>
+                <select value={cPayStatus} onChange={(e) => setCPayStatus(e.target.value as PaymentStatus)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Commentaires internes</label>
+                <input value={cComments} onChange={(e) => setCComments(e.target.value)} placeholder="Instructions ou notes internes" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 pt-4">
+                <input type="checkbox" checked={cFragile} onChange={(e) => setCFragile(e.target.checked)} className="accent-emerald-700 w-4 h-4" />
+                Colis fragile
+              </label>
+              <div className="sm:col-span-3">
+                <label className="text-xs text-slate-600 block mb-1">Photo du colis (optionnel)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) setCPhoto(await compressImageFile(f));
+                  }}
+                  className="text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="font-mono font-bold text-slate-900 tabular-nums text-sm">
+                Frais calculés : {formatMGA(computedCreatePrice)}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    setEditingParcel(null);
+                  }}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+                >
+                  Annuler
+                </button>
+                <button type="submit" className="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[42px]">
+                  {editingParcel ? 'Enregistrer les modifications' : 'Créer & générer QR + Code-barres'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Register Vehicle Pop-up Modal */}
+      {showVehicleModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const id = `VEH-${Date.now().toString(36).toUpperCase()}`;
+              void saveVehicle(
+                {
+                  id,
+                  plateNumber: newVehiclePlate.toUpperCase(),
+                  model: newVehicleModel,
+                  type: newVehicleType,
+                  capacityKg: newVehicleCap,
+                  driverName: newVehicleDriver,
+                  driverPhone: newVehiclePhone,
+                  currentAgencyId: 'antananarivo',
+                  nextAgencyId: 'toamasina',
+                  status: 'at_agency',
+                  gpsDeviceId: newVehicleGps,
+                  isActive: true,
+                },
+                true
+              ).then(() => {
+                setNewVehiclePlate('');
+                setNewVehicleModel('');
+                setNewVehicleDriver('');
+                setNewVehiclePhone('');
+                setNewVehicleGps('');
+                setShowVehicleModal(false);
+                notify('Véhicule enregistré.');
+                void loadAllData();
+              });
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">Enregistrer un véhicule</h3>
+              <button
+                type="button"
+                onClick={() => setShowVehicleModal(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Immatriculation</label>
+                <input required value={newVehiclePlate} onChange={(e) => setNewVehiclePlate(e.target.value)} placeholder="ex. 5541 TBC" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Modèle</label>
+                <input value={newVehicleModel} onChange={(e) => setNewVehicleModel(e.target.value)} placeholder="ex. Sprinter 4x4" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Type</label>
+                <select value={newVehicleType} onChange={(e) => setNewVehicleType(e.target.value as Vehicle['type'])} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  <option value="fourgon">Fourgon</option>
+                  <option value="camion">Camion</option>
+                  <option value="taxi_brousse">Taxi-brousse partenaire</option>
+                  <option value="moto">Moto livraison</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Capacité (kg)</label>
+                <input type="number" min={50} value={newVehicleCap} onChange={(e) => setNewVehicleCap(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom chauffeur</label>
+                <input value={newVehicleDriver} onChange={(e) => setNewVehicleDriver(e.target.value)} placeholder="Nom du chauffeur" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone chauffeur</label>
+                <input value={newVehiclePhone} onChange={(e) => setNewVehiclePhone(e.target.value)} placeholder="+261 ..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">ID boîtier GPS (optionnel)</label>
+                <input value={newVehicleGps} onChange={(e) => setNewVehicleGps(e.target.value)} placeholder="GPS-TC-..." className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowVehicleModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
+                Ajouter le véhicule
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {labelParcel && <ParcelLabelModal parcel={labelParcel} onClose={() => setLabelParcel(null)} />}
+
+      {/* Add / Edit Tariff Pop-up Modal */}
+      {showTariffModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const originAg = agencies.find((a) => a.id === tfOrigin);
+              const destAg = agencies.find((a) => a.id === tfDest);
+              const autoLabel =
+                tfLabel.trim() || `${originAg?.city || tfOrigin} -> ${destAg?.city || tfDest}`;
+              const id = editingTariff
+                ? editingTariff.id
+                : `TAR-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+              void saveTariff({
+                id,
+                originAgencyId: tfOrigin,
+                destinationAgencyId: tfDest,
+                label: autoLabel,
+                basePriceMGA: tfBase,
+                pricePerKgMGA: tfPerKg,
+                pricePerVolumeM3MGA: tfPerVol,
+                expressMultiplier: tfExpressMult,
+                fragileSurchargeMGA: tfFragile,
+                insuranceRatePercent: tfInsurance,
+                promoDiscountPercent: tfPromo,
+                estimatedHours: tfHours,
+                isActive: tfActive,
+              }).then(() => {
+                setShowTariffModal(false);
+                setEditingTariff(null);
+                notify(editingTariff ? `Grille « ${autoLabel} » modifiée.` : `Nouvelle grille « ${autoLabel} » ajoutée.`);
+                void loadAllData();
+              });
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingTariff ? `Modifier la grille tarifaire` : 'Ajouter une nouvelle grille de prix'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTariffModal(false);
+                  setEditingTariff(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de départ</label>
+                <select value={tfOrigin} onChange={(e) => setTfOrigin(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de destination</label>
+                <select value={tfDest} onChange={(e) => setTfDest(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Libellé de la grille (ex. Antananarivo → Mananara Spécial Fret)</label>
+                <input
+                  value={tfLabel}
+                  onChange={(e) => setTfLabel(e.target.value)}
+                  placeholder="Laisser vide pour générer automatiquement"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Prix de base (MGA)</label>
+                <input type="number" min={0} required value={tfBase} onChange={(e) => setTfBase(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Prix par kg (MGA)</label>
+                <input type="number" min={0} required value={tfPerKg} onChange={(e) => setTfPerKg(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tarif volume / m³ (MGA)</label>
+                <input type="number" min={0} value={tfPerVol} onChange={(e) => setTfPerVol(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Surcharge fragile (MGA)</label>
+                <input type="number" min={0} value={tfFragile} onChange={(e) => setTfFragile(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Multiplicateur Express</label>
+                <input type="number" min={1} step={0.05} value={tfExpressMult} onChange={(e) => setTfExpressMult(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Taux assurance (%)</label>
+                <input type="number" min={0} step={0.1} value={tfInsurance} onChange={(e) => setTfInsurance(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Remise promo (%)</label>
+                <input type="number" min={0} max={90} value={tfPromo} onChange={(e) => setTfPromo(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Délai estimé (heures)</label>
+                <input type="number" min={1} value={tfHours} onChange={(e) => setTfHours(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700 pt-1">
+                <input type="checkbox" checked={tfActive} onChange={(e) => setTfActive(e.target.checked)} className="w-4 h-4 accent-emerald-700" />
+                Afficher cette grille publiquement dans la page Prix d&apos;envoi
+              </label>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTariffModal(false);
+                  setEditingTariff(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="inline-flex items-center gap-1.5 px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
+                <Check className="w-4 h-4" />
+                {editingTariff ? 'Valider les modifications' : 'Valider et ajouter'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add / Edit Customer Pop-up Modal */}
+      {showCustomerModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const id = editingCustomer
+                ? editingCustomer.id
+                : `CLI-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+              void saveCustomer(
+                {
+                  id,
+                  fullName: custName.trim(),
+                  phone: custPhone.trim(),
+                  email: custEmail.trim(),
+                  address: custAddress.trim(),
+                  notes: custNotes.trim(),
+                  totalParcels: editingCustomer?.totalParcels ?? 0,
+                  isBlocked: custBlocked,
+                  blockReason: custBlocked ? custBlockReason.trim() : '',
+                },
+                !editingCustomer
+              ).then(() => {
+                setShowCustomerModal(false);
+                setEditingCustomer(null);
+                notify(editingCustomer ? 'Fiche client mise à jour.' : 'Nouveau client ajouté.');
+                void loadAllData();
+              });
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingCustomer ? `Modifier client : ${editingCustomer.fullName}` : 'Ajouter un client'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCustomerModal(false);
+                  setEditingCustomer(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet</label>
+                <input required value={custName} onChange={(e) => setCustName(e.target.value)} placeholder="Nom et prénoms" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone</label>
+                <input required value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="+261 34 ..." className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email (optionnel)</label>
+                <input type="email" value={custEmail} onChange={(e) => setCustEmail(e.target.value)} placeholder="client@exemple.mg" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adresse / Ville</label>
+                <input value={custAddress} onChange={(e) => setCustAddress(e.target.value)} placeholder="Quartier, Ville" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Notes internes</label>
+                <input value={custNotes} onChange={(e) => setCustNotes(e.target.value)} placeholder="Préférences, historique, remarques..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700 pt-1">
+                <input type="checkbox" checked={custBlocked} onChange={(e) => setCustBlocked(e.target.checked)} className="w-4 h-4 accent-rose-700" />
+                Bloquer ce client (fraude / impayé)
+              </label>
+              {custBlocked && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Motif du blocage</label>
+                  <input value={custBlockReason} onChange={(e) => setCustBlockReason(e.target.value)} placeholder="Ex. Impayé récurrent..." className="w-full px-3 py-2 border border-rose-300 rounded-xl min-h-[40px]" />
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCustomerModal(false);
+                  setEditingCustomer(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
+                {editingCustomer ? 'Enregistrer' : 'Ajouter le client'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add / Edit Agent & User Pop-up Modal */}
+      {showAgentModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const agObj = agencies.find((a) => a.id === agAgencyId);
+              if (editingAgent) {
+                void updateUserProfileAdmin(editingAgent.uid, {
+                  displayName: agDisplayName.trim(),
+                  email: agEmail.trim(),
+                  phone: agPhone.trim(),
+                  role: agRole,
+                  agencyId: agObj?.id || '',
+                  agencyName: agObj?.name || '',
+                  status: agStatus,
+                  pinCode: agPinCode.trim(),
+                  badgeNumber: agBadgeNumber.trim(),
+                  jobTitle: agJobTitle.trim(),
+                  address: agAddress.trim(),
+                  notes: agNotes.trim(),
+                }).then(() => {
+                  setShowAgentModal(false);
+                  setEditingAgent(null);
+                  notify(`Informations de ${agDisplayName} mises à jour.`);
+                  void loadAllData();
+                });
+              } else {
+                void createUserProfileAdmin({
+                  displayName: agDisplayName.trim(),
+                  email: agEmail.trim(),
+                  phone: agPhone.trim(),
+                  role: agRole,
+                  agencyId: agObj?.id || '',
+                  agencyName: agObj?.name || '',
+                  status: agStatus,
+                  pinCode: agPinCode.trim(),
+                  badgeNumber: agBadgeNumber.trim(),
+                  jobTitle: agJobTitle.trim(),
+                  address: agAddress.trim(),
+                  notes: agNotes.trim(),
+                }).then(() => {
+                  setShowAgentModal(false);
+                  notify(`Agent / membre ${agDisplayName} ajouté.`);
+                  void loadAllData();
+                });
+              }
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingAgent ? `Modifier membre : ${editingAgent.displayName}` : 'Ajouter un agent / membre'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAgentModal(false);
+                  setEditingAgent(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet</label>
+                <input required value={agDisplayName} onChange={(e) => setAgDisplayName(e.target.value)} placeholder="Nom complet" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                <input type="email" required value={agEmail} onChange={(e) => setAgEmail(e.target.value)} placeholder="agent@tanacolis.mg" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone</label>
+                <input value={agPhone} onChange={(e) => setAgPhone(e.target.value)} placeholder="+261 34 ..." className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Matricule / Badge</label>
+                <input value={agBadgeNumber} onChange={(e) => setAgBadgeNumber(e.target.value)} placeholder="Ex. AGT-TC-04" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Rôle</label>
+                <select value={agRole} onChange={(e) => setAgRole(e.target.value as UserRole)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence rattachée</label>
+                <select value={agAgencyId} onChange={(e) => setAgAgencyId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  <option value="">Aucune</option>
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Poste / Fonction</label>
+                <input value={agJobTitle} onChange={(e) => setAgJobTitle(e.target.value)} placeholder="Ex. Agent guichet, Chauffeur" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN validation</label>
+                <input value={agPinCode} onChange={(e) => setAgPinCode(e.target.value)} placeholder="4 à 8 chiffres" maxLength={12} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Statut du compte</label>
+                <select value={agStatus} onChange={(e) => setAgStatus(e.target.value as UserProfile['status'])} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
+                  <option value="active">Activé (opérationnel)</option>
+                  <option value="inactive">Désactivé</option>
+                  <option value="blocked">Bloqué (sécurité)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adresse / Secteur</label>
+                <input value={agAddress} onChange={(e) => setAgAddress(e.target.value)} placeholder="Quartier, ville..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Notes RH / remarques supplémentaires</label>
+                <input value={agNotes} onChange={(e) => setAgNotes(e.target.value)} placeholder="Permis, horaires, affectation véhicule..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAgentModal(false);
+                  setEditingAgent(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
+                {editingAgent ? 'Valider les modifications' : 'Créer le membre'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add / Edit Agency Pop-up Modal */}
+      {showAgencyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const baseSlug = agencyCity
+                .trim()
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'agence';
+              const newId = agencies.some((a) => a.id === baseSlug)
+                ? `${baseSlug}_${Date.now().toString(36)}`
+                : baseSlug;
+              const targetId = editingAgency ? editingAgency.id : newId;
+
+              void saveAgency(
+                {
+                  id: targetId,
+                  code: agencyCode.trim().toUpperCase(),
+                  name: agencyName.trim(),
+                  city: agencyCity.trim(),
+                  corridorOrder: Math.min(20, Math.max(1, Math.round(Number(agencyOrder) || 1))),
+                  address: agencyAddress.trim(),
+                  phone: agencyPhone.trim(),
+                  openingHours: agencyHours.trim() || '07h00 – 17h30',
+                  openDays: agencyDays.trim() || 'Lun – Sam',
+                  managerName: agencyManagerName.trim(),
+                  isActive: agencyBlocked ? false : agencyActive,
+                  isBlocked: agencyBlocked,
+                  blockReason: agencyBlocked ? agencyBlockReason.trim() : '',
+                },
+                !editingAgency
+              ).then(() => {
+                setShowAgencyModal(false);
+                setEditingAgency(null);
+                notify(editingAgency ? `Agence ${agencyCity} mise à jour.` : `Agence ${agencyCity} ajoutée.`);
+                void loadAllData();
+              });
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingAgency ? `Modifier l'agence : ${editingAgency.name}` : 'Ajouter une agence / point de passage'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAgencyModal(false);
+                  setEditingAgency(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Code agence</label>
+                <input
+                  required
+                  minLength={2}
+                  maxLength={16}
+                  value={agencyCode}
+                  onChange={(e) => setAgencyCode(e.target.value.toUpperCase())}
+                  placeholder="Ex. FNR"
+                  className="w-full px-3 py-2 font-mono uppercase border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ville</label>
+                <input
+                  required
+                  minLength={2}
+                  value={agencyCity}
+                  onChange={(e) => setAgencyCity(e.target.value)}
+                  placeholder="Ex. Fénérive-Est"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet de l&apos;agence</label>
+                <input
+                  required
+                  minLength={2}
+                  value={agencyName}
+                  onChange={(e) => setAgencyName(e.target.value)}
+                  placeholder="Ex. Fénérive-Est — Relais Est"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ordre sur l&apos;axe (1 à 20)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  required
+                  value={agencyOrder}
+                  onChange={(e) => setAgencyOrder(Number(e.target.value))}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone agence</label>
+                <input
+                  value={agencyPhone}
+                  onChange={(e) => setAgencyPhone(e.target.value)}
+                  placeholder="+261 34 ..."
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adresse complète</label>
+                <input
+                  value={agencyAddress}
+                  onChange={(e) => setAgencyAddress(e.target.value)}
+                  placeholder="Quartier, rue, repère..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Horaires d&apos;ouverture</label>
+                <input
+                  value={agencyHours}
+                  onChange={(e) => setAgencyHours(e.target.value)}
+                  placeholder="07h00 – 17h30"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Jours d&apos;ouverture</label>
+                <input
+                  value={agencyDays}
+                  onChange={(e) => setAgencyDays(e.target.value)}
+                  placeholder="Lun – Sam"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Responsable d&apos;agence</label>
+                <input
+                  list="agency-managers-list"
+                  value={agencyManagerName}
+                  onChange={(e) => setAgencyManagerName(e.target.value)}
+                  placeholder="Nom du responsable"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+                <datalist id="agency-managers-list">
+                  {users
+                    .filter((u) => ['super_admin', 'admin', 'agency_manager', 'agent'].includes(u.role))
+                    .map((u) => (
+                      <option key={u.uid} value={u.displayName} />
+                    ))}
+                </datalist>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 pt-1">
+                <input
+                  type="checkbox"
+                  checked={!agencyBlocked && agencyActive}
+                  disabled={agencyBlocked}
+                  onChange={(e) => setAgencyActive(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700"
+                />
+                Agence active / ouverte aux expéditions
+              </label>
+              <label className="flex items-center gap-2 text-xs text-rose-700 font-medium pt-1">
+                <input
+                  type="checkbox"
+                  checked={agencyBlocked}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAgencyBlocked(checked);
+                    if (checked) setAgencyActive(false);
+                  }}
+                  className="w-4 h-4 accent-rose-700"
+                />
+                Bloquer cette agence (suspension)
+              </label>
+              {agencyBlocked && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Motif du blocage</label>
+                  <input
+                    value={agencyBlockReason}
+                    onChange={(e) => setAgencyBlockReason(e.target.value)}
+                    placeholder="Ex. Fermeture temporaire, route coupée, réorganisation..."
+                    className="w-full px-3 py-2 border border-rose-300 rounded-xl min-h-[40px]"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAgencyModal(false);
+                  setEditingAgency(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
+                {editingAgency ? 'Valider les modifications' : "Créer l'agence"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {printMovementsParcel && (
+        <ParcelMovementsPrintModal
+          trackingCode={printMovementsParcel.parcel.trackingCode}
+          originLabel={printMovementsParcel.parcel.originAgencyName}
+          destinationLabel={printMovementsParcel.parcel.destinationAgencyName}
+          currentStatusLabel={PARCEL_STATUS_META[printMovementsParcel.parcel.status].label}
+          weightKg={printMovementsParcel.parcel.weightKg}
+          parcel={printMovementsParcel.parcel}
+          movements={printMovementsParcel.events}
+          onClose={() => setPrintMovementsParcel(null)}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,247 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut, User } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { ensureDefaultPortalAccess, fetchPortalAccess } from '../services/logisticsService';
+import { UserProfile, UserRole } from '../types/logistics';
+
+const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'honoramyo01@gmail.com';
+
+export type PortalMode = 'public' | 'agent' | 'admin';
+
+export function detectPortalFromLocation(): { mode: PortalMode; portalKey: 'agent-rn5' | 'admin-rn5' | null } {
+  if (typeof window === 'undefined') return { mode: 'public', portalKey: null };
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const portalParam = (params.get('portal') || '').toLowerCase();
+
+  if (path.startsWith('/admin') || portalParam === 'admin-rn5' || portalParam === 'admin') {
+    return { mode: 'admin', portalKey: 'admin-rn5' };
+  }
+  if (path.startsWith('/agent') || portalParam === 'agent-rn5' || portalParam === 'agent') {
+    return { mode: 'agent', portalKey: 'agent-rn5' };
+  }
+  return { mode: 'public', portalKey: null };
+}
+
+interface AuthContextValue {
+  firebaseUser: User | null;
+  profile: UserProfile | null;
+  authReady: boolean;
+  effectiveRole: UserRole;
+  effectiveAgencyId: string;
+  previewRole: UserRole | null;
+  setPreviewRole: (role: UserRole | null) => void;
+  previewAgencyId: string | null;
+  setPreviewAgencyId: (agencyId: string | null) => void;
+  portalMode: PortalMode;
+  navigatePortal: (path: '/' | '/agent-rn5' | '/admin-rn5') => void;
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
+  authError: string | null;
+}
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+function detectDeviceLabel(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (/Android/i.test(ua)) return 'Android Mobile';
+  if (/iPhone|iPad/i.test(ua)) return 'iOS Mobile';
+  if (/Mobile/i.test(ua)) return 'Navigateur Mobile';
+  return 'Navigateur Bureau';
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  const [previewAgencyId, setPreviewAgencyId] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [{ mode: portalMode, portalKey }, setPortalState] = useState(() => detectPortalFromLocation());
+
+  const syncUserProfile = async (user: User, activePortalKey: 'agent-rn5' | 'admin-rn5' | null = portalKey) => {
+    const userRef = doc(db, 'users', user.uid);
+    const isBootstrapSuper =
+      user.email?.toLowerCase() === BOOTSTRAP_SUPER_ADMIN_EMAIL && user.emailVerified;
+
+    if (isBootstrapSuper) {
+      await ensureDefaultPortalAccess();
+    }
+
+    let resolvedPortalRole: 'agent' | 'admin' | null = null;
+    if (activePortalKey && !isBootstrapSuper) {
+      const portalCfg = await fetchPortalAccess(activePortalKey);
+      if (portalCfg && portalCfg.enabled) {
+        resolvedPortalRole = portalCfg.role;
+      }
+    }
+
+    try {
+      const snap = await getDoc(userRef);
+      const device = detectDeviceLabel();
+      if (!snap.exists()) {
+        const assignedRole: UserRole = isBootstrapSuper
+          ? 'super_admin'
+          : resolvedPortalRole || 'client';
+
+        const newProfile: UserProfile = {
+          uid: user.uid,
+          email: user.email || 'utilisateur@tanacolis.mg',
+          displayName: user.displayName || user.email?.split('@')[0] || 'Utilisateur',
+          phone: user.phoneNumber || '',
+          role: assignedRole,
+          agencyId: assignedRole !== 'client' ? 'antananarivo' : '',
+          agencyName: assignedRole !== 'client' ? 'Antananarivo — Ambodivona' : '',
+          status: 'active',
+          pinCode: isBootstrapSuper ? '1234' : '',
+          ...(resolvedPortalRole && activePortalKey ? { portalKey: activePortalKey } : {}),
+          lastDevice: device,
+          lastLoginAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(userRef, newProfile);
+        setProfile({ ...newProfile, createdAt: new Date(), updatedAt: new Date() });
+      } else {
+        const existing = snap.data() as UserProfile;
+        if (isBootstrapSuper && existing.role !== 'super_admin') {
+          await updateDoc(userRef, {
+            role: 'super_admin',
+            agencyId: existing.agencyId || 'antananarivo',
+            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            lastDevice: device,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          setProfile({ ...existing, role: 'super_admin', lastDevice: device });
+        } else if (existing.role === 'client' && resolvedPortalRole && activePortalKey) {
+          await updateDoc(userRef, {
+            role: resolvedPortalRole,
+            portalKey: activePortalKey,
+            agencyId: existing.agencyId || 'antananarivo',
+            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            lastDevice: device,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          setProfile({
+            ...existing,
+            role: resolvedPortalRole,
+            portalKey: activePortalKey,
+            agencyId: existing.agencyId || 'antananarivo',
+            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            lastDevice: device,
+          });
+        } else {
+          await updateDoc(userRef, {
+            lastDevice: device,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          setProfile({ ...existing, lastDevice: device });
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = detectPortalFromLocation();
+      setPortalState(next);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const current = detectPortalFromLocation();
+          await syncUserProfile(user, current.portalKey);
+        } catch (err) {
+          console.error('Profile sync error:', err);
+        }
+      } else {
+        setProfile(null);
+        setPreviewRole(null);
+        setPreviewAgencyId(null);
+      }
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  const navigatePortal = (path: '/' | '/agent-rn5' | '/admin-rn5') => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    const next = detectPortalFromLocation();
+    setPortalState(next);
+    if (firebaseUser) {
+      void syncUserProfile(firebaseUser, next.portalKey);
+    }
+  };
+
+  const signInWithGoogle = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Connexion Google annulée.';
+      setAuthError(msg);
+    }
+  };
+
+  const signOut = async () => {
+    setPreviewRole(null);
+    setPreviewAgencyId(null);
+    await firebaseSignOut(auth);
+  };
+
+  const refreshProfile = async () => {
+    if (!firebaseUser) return;
+    await syncUserProfile(firebaseUser);
+  };
+
+  const baseRole: UserRole = profile?.role || (firebaseUser ? 'client' : 'recipient');
+  const canPreview = baseRole === 'super_admin' || baseRole === 'admin';
+  const effectiveRole: UserRole = canPreview && previewRole ? previewRole : baseRole;
+  const effectiveAgencyId =
+    (canPreview && previewAgencyId) || profile?.agencyId || 'antananarivo';
+
+  return (
+    <AuthContext.Provider
+      value={{
+        firebaseUser,
+        profile,
+        authReady,
+        effectiveRole,
+        effectiveAgencyId,
+        previewRole,
+        setPreviewRole,
+        previewAgencyId,
+        setPreviewAgencyId,
+        portalMode,
+        navigatePortal,
+        signInWithGoogle,
+        signOut,
+        refreshProfile,
+        authError,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}

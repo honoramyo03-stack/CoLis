@@ -1,0 +1,372 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil utilisateur et rôle RBAC (Super Admin, Admin, Responsable d'agence, Agent, Chauffeur, Livreur, Client, Destinataire).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin", "agency_manager", "agent", "driver", "courier", "client", "recipient"]
+        },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "agencyName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "blocked", "inactive"] },
+        "pinCode": { "type": "string", "maxLength": 12 },
+        "badgeNumber": { "type": "string", "maxLength": 32 },
+        "jobTitle": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "portalKey": { "type": "string", "maxLength": 64 },
+        "lastDevice": { "type": "string", "maxLength": 200 },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marqueur de privilège administrateur vérifié.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin", "admin"] },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "grantedAt"]
+    },
+    "PortalAccess": {
+      "title": "PortalAccess",
+      "description": "Configuration des liens spéciaux d'inscription et d'accès Agent / Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["agent", "admin"] },
+        "label": { "type": "string", "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "role", "label", "enabled", "updatedAt"]
+    },
+    "DailyCounter": {
+      "title": "DailyCounter",
+      "description": "Compteur journalier séquentiel (AAMMJJ -> 1..5000) réinitialisé chaque jour.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "lastSeq": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "lastSeq", "updatedAt"]
+    },
+    "Agency": {
+      "title": "Agency",
+      "description": "Agence ou point de passage sur l'axe Antananarivo - Toamasina - RN5 - Mananara Nord.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "corridorOrder": { "type": "integer" },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "openingHours": { "type": "string", "maxLength": 80 },
+        "openDays": { "type": "string", "maxLength": 80 },
+        "managerName": { "type": "string", "maxLength": 120 },
+        "managerUid": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "isBlocked": { "type": "boolean" },
+        "blockReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "city", "corridorOrder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Tariff": {
+      "title": "Tariff",
+      "description": "Grille tarifaire par destination, poids, volume et options.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originAgencyId": { "type": "string", "maxLength": 64 },
+        "destinationAgencyId": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 160 },
+        "basePriceMGA": { "type": "number" },
+        "pricePerKgMGA": { "type": "number" },
+        "pricePerVolumeM3MGA": { "type": "number" },
+        "expressMultiplier": { "type": "number" },
+        "fragileSurchargeMGA": { "type": "number" },
+        "insuranceRatePercent": { "type": "number" },
+        "promoDiscountPercent": { "type": "number" },
+        "estimatedHours": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "originAgencyId", "destinationAgencyId", "label", "basePriceMGA", "pricePerKgMGA", "isActive", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Véhicule de transport affecté à l'axe Antananarivo - Mananara Nord.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plateNumber": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "model": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["camion", "fourgon", "taxi_brousse", "moto"] },
+        "capacityKg": { "type": "number" },
+        "driverUid": { "type": "string", "maxLength": 128 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "driverPhone": { "type": "string", "maxLength": 40 },
+        "currentAgencyId": { "type": "string", "maxLength": 64 },
+        "nextAgencyId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["at_agency", "in_transit", "maintenance"] },
+        "gpsDeviceId": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "plateNumber", "type", "capacityKg", "status", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Fiche client expéditeur ou destinataire gérée par l'administration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "totalParcels": { "type": "integer" },
+        "isBlocked": { "type": "boolean" },
+        "blockReason": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "phone", "isBlocked", "createdAt", "updatedAt"]
+    },
+    "Parcel": {
+      "title": "Parcel",
+      "description": "Fiche complète d'un colis enregistré sur le réseau TanaColis.",
+      "type": "object",
+      "properties": {
+        "trackingCode": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originAgencyId": { "type": "string", "maxLength": 64 },
+        "originAgencyName": { "type": "string", "maxLength": 120 },
+        "destinationAgencyId": { "type": "string", "maxLength": 64 },
+        "destinationAgencyName": { "type": "string", "maxLength": 120 },
+        "currentAgencyId": { "type": "string", "maxLength": 64 },
+        "currentAgencyName": { "type": "string", "maxLength": 120 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "senderPhone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "recipientPhone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "deliveryAddress": { "type": "string", "maxLength": 240 },
+        "pickupPoint": { "type": "string", "maxLength": 140 },
+        "contentDescription": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "parcelCount": { "type": "integer" },
+        "weightKg": { "type": "number" },
+        "dimensions": { "type": "string", "maxLength": 64 },
+        "declaredValueMGA": { "type": "number" },
+        "fragile": { "type": "boolean" },
+        "transportMode": { "type": "string", "enum": ["standard", "express", "fret"] },
+        "priceMGA": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["especes", "mvola", "orange_money", "airtel_money", "a_la_livraison"] },
+        "paymentStatus": { "type": "string", "enum": ["paye", "non_paye", "partiel"] },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "status": {
+          "type": "string",
+          "enum": ["enregistre", "en_attente_depart", "en_transit", "arrive_toamasina", "en_route_mananara", "arrive_agence", "en_livraison", "livre", "en_retard", "signale_perdu", "annule"]
+        },
+        "assignedAgentUid": { "type": "string", "maxLength": 128 },
+        "assignedAgentName": { "type": "string", "maxLength": 120 },
+        "assignedVehicleId": { "type": "string", "maxLength": 64 },
+        "assignedVehiclePlate": { "type": "string", "maxLength": 32 },
+        "parcelPhotoDataUrl": { "type": "string", "maxLength": 300000 },
+        "deliveryPhotoDataUrl": { "type": "string", "maxLength": 300000 },
+        "recipientSignatureDataUrl": { "type": "string", "maxLength": 150000 },
+        "internalComments": { "type": "string", "maxLength": 1000 },
+        "disputeStatus": { "type": "string", "enum": ["aucun", "ouvert", "resolu"] },
+        "isArchived": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "trackingCode", "originAgencyId", "originAgencyName", "destinationAgencyId", "destinationAgencyName",
+        "senderName", "senderPhone", "recipientName", "recipientPhone", "contentDescription",
+        "parcelCount", "weightKg", "fragile", "transportMode", "priceMGA", "paymentMethod",
+        "paymentStatus", "status", "createdByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "ParcelEvent": {
+      "title": "ParcelEvent",
+      "description": "Événement d'étape et historique d'audit d'un colis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "maxLength": 32 },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "statusLabel": { "type": "string", "maxLength": 120 },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "agencyName": { "type": "string", "maxLength": 120 },
+        "checkpointName": { "type": "string", "maxLength": 120 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "vehicleId": { "type": "string", "maxLength": 64 },
+        "vehiclePlate": { "type": "string", "maxLength": 32 },
+        "scanMethod": { "type": "string", "enum": ["qr", "barcode", "manual", "admin_override", "creation"] },
+        "justification": { "type": "string", "maxLength": 500 },
+        "note": { "type": "string", "maxLength": 500 },
+        "deviceInfo": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "trackingCode", "newStatus", "statusLabel", "checkpointName", "actorUid", "actorName", "actorRole", "scanMethod", "createdAt"]
+    },
+    "TrackingPublic": {
+      "title": "TrackingPublic",
+      "description": "Vue publique sans PII accessible par code de suivi unique.",
+      "type": "object",
+      "properties": {
+        "trackingCode": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "maxLength": 40 },
+        "statusLabel": { "type": "string", "maxLength": 120 },
+        "originCity": { "type": "string", "maxLength": 80 },
+        "destinationCity": { "type": "string", "maxLength": 80 },
+        "currentCheckpoint": { "type": "string", "maxLength": 120 },
+        "corridorProgress": { "type": "integer" },
+        "parcelCount": { "type": "integer" },
+        "weightKg": { "type": "number" },
+        "transportMode": { "type": "string", "maxLength": 32 },
+        "fragile": { "type": "boolean" },
+        "recipientInitials": { "type": "string", "maxLength": 24 },
+        "paymentStatus": { "type": "string", "maxLength": 32 },
+        "hasDeliveryProof": { "type": "boolean" },
+        "estimatedArrivalText": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackingCode", "status", "statusLabel", "originCity", "destinationCity", "currentCheckpoint", "corridorProgress", "createdAt", "updatedAt"]
+    },
+    "TrackingPublicEvent": {
+      "title": "TrackingPublicEvent",
+      "description": "Étape publique chronologique sans données personnelles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "maxLength": 40 },
+        "statusLabel": { "type": "string", "maxLength": 120 },
+        "checkpointName": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "status", "statusLabel", "checkpointName", "createdAt"]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "Réclamation ou litige lié à un colis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterName": { "type": "string", "maxLength": 120 },
+        "reporterPhone": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["ouvert", "en_cours", "resolu", "rejete"] },
+        "resolutionNote": { "type": "string", "maxLength": 600 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "resolvedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "trackingCode", "reporterUid", "reporterName", "reason", "description", "status", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Journal d'activité des agents et administrateurs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetCode": { "type": "string", "maxLength": 64 },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "deviceInfo": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profils utilisateurs et rôles RBAC."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Liste des administrateurs autorisés."
+    },
+    "/portalAccess/{portalKey}": {
+      "schema": { "$ref": "#/entities/PortalAccess" },
+      "description": "Liens spéciaux d'inscription et d'accès Agent / Admin."
+    },
+    "/counters/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyCounter" },
+      "description": "Compteur séquentiel journalier YYMMDD (1..5000)."
+    },
+    "/agencies/{agencyId}": {
+      "schema": { "$ref": "#/entities/Agency" },
+      "description": "Agences et points de passage du corridor RN5."
+    },
+    "/tariffs/{tariffId}": {
+      "schema": { "$ref": "#/entities/Tariff" },
+      "description": "Tarifs par destination, poids et volume."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Véhicules de transport et chauffeurs assignés."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Annuaire des clients expéditeurs et destinataires."
+    },
+    "/parcels/{parcelId}": {
+      "schema": { "$ref": "#/entities/Parcel" },
+      "description": "Colis complets avec PII et preuves de livraison."
+    },
+    "/parcels/{parcelId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ParcelEvent" },
+      "description": "Historique complet et audit des scans d'un colis."
+    },
+    "/trackingPublic/{trackingCode}": {
+      "schema": { "$ref": "#/entities/TrackingPublic" },
+      "description": "Vue publique de suivi sans PII, lisible uniquement par code exact."
+    },
+    "/trackingPublic/{trackingCode}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/TrackingPublicEvent" },
+      "description": "Étapes publiques d'un colis sans PII."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Réclamations et litiges clients."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Journaux d'activité opérationnelle et sécurité."
+    }
+  }
+}
