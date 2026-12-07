@@ -42,7 +42,7 @@ import {
 import { compressImageFile } from '../utils/imageCompress';
 
 export function AgentMobileView() {
-  const { firebaseUser, profile, effectiveRole, effectiveAgencyId, signInWithGoogle } = useAuth();
+  const { firebaseUser, profile, effectiveRole, effectiveAgencyId, signInWithGoogle, signInLoading, authError } = useAuth();
   const { pushNotification } = useNotification();
   const [agencies, setAgencies] = useState<Agency[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -196,10 +196,16 @@ export function AgentMobileView() {
           <button
             type="button"
             onClick={() => void signInWithGoogle()}
-            className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[48px]"
+            disabled={signInLoading}
+            className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl min-h-[48px]"
           >
-            Connexion / Inscription Agent
+            {signInLoading ? 'Ouverture de la connexion...' : 'Connexion / Inscription Agent'}
           </button>
+          {authError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 text-left">
+              {authError}
+            </div>
+          )}
         </div>
       </div>
     );

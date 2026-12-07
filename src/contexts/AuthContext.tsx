@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut as firebaseSignOut,
+  User,
+} from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { ensureDefaultPortalAccess, fetchPortalAccess } from '../services/logisticsService';
@@ -37,9 +44,11 @@ interface AuthContextValue {
   portalMode: PortalMode;
   navigatePortal: (path: '/' | '/agent-rn5' | '/admin-rn5') => void;
   signInWithGoogle: () => Promise<void>;
+  signInLoading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   authError: string | null;
+  clearAuthError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -52,10 +61,48 @@ function detectDeviceLabel(): string {
   return 'Navigateur Bureau';
 }
 
+function isInIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function getReadableAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: string }).code)
+      : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Domaine non autorisé (${host}). Ajoutez « ${host} » dans Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-blocked':
+      return 'La fenêtre de connexion a été bloquée par le navigateur. Autorisez les pop-ups pour ce site ou ouvrez dans Chrome.';
+    case 'auth/popup-closed-by-user':
+      return 'La fenêtre de connexion a été fermée avant la fin de l’authentification.';
+    case 'auth/cancelled-popup-request':
+      return 'Une fenêtre de connexion est déjà en cours d’ouverture.';
+    case 'auth/operation-not-allowed':
+      return 'La connexion Google n’est pas activée dans Firebase Authentication.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Ce navigateur ne supporte pas la fenêtre de connexion. Ouvrez le lien directement dans Chrome ou Safari.';
+    case 'auth/network-request-failed':
+      return 'Erreur réseau : vérifiez votre connexion Internet puis réessayez.';
+    default:
+      return err instanceof Error && err.message
+        ? `Erreur de connexion : ${err.message}`
+        : 'Impossible d’ouvrir la fenêtre de connexion Google.';
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [signInLoading, setSignInLoading] = useState(false);
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [previewAgencyId, setPreviewAgencyId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -158,9 +205,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((err) => {
+      setAuthError(getReadableAuthError(err));
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        setAuthError(null);
         try {
           const current = detectPortalFromLocation();
           await syncUserProfile(user, current.portalKey);
@@ -189,12 +241,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signInWithGoogle = async () => {
+    if (signInLoading) return;
     setAuthError(null);
+    setSignInLoading(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Connexion Google annulée.';
-      setAuthError(msg);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code)
+          : '';
+      if (
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') &&
+        !isInIframe()
+      ) {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(getReadableAuthError(redirectErr));
+          return;
+        }
+      }
+      setAuthError(getReadableAuthError(err));
+    } finally {
+      setSignInLoading(false);
     }
   };
 
@@ -230,9 +301,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         portalMode,
         navigatePortal,
         signInWithGoogle,
+        signInLoading,
         signOut,
         refreshProfile,
         authError,
+        clearAuthError: () => setAuthError(null),
       }}
     >
       {children}

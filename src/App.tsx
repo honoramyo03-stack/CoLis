@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LogIn, LogOut } from 'lucide-react';
+import { AlertTriangle, LogIn, LogOut, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -30,7 +30,10 @@ function MainShell() {
     portalMode,
     navigatePortal,
     signInWithGoogle,
+    signInLoading,
     signOut,
+    authError,
+    clearAuthError,
   } = useAuth();
 
   const [initialTrackCode, setInitialTrackCode] = useState<string>('');
@@ -122,15 +125,35 @@ function MainShell() {
               <button
                 type="button"
                 onClick={() => void signInWithGoogle()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+                disabled={signInLoading}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>Connexion</span>
+                <span>{signInLoading ? 'Ouverture...' : 'Connexion'}</span>
               </button>
             )}
           </div>
         </div>
       </header>
+
+      {authError && (
+        <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 py-2.5 text-xs text-red-900 no-print" role="alert">
+          <div className="max-w-[1440px] mx-auto flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="Fermer le message d'erreur"
+              className="p-0.5 text-red-600 hover:text-red-900 rounded"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Workspace Role / Agency Switcher inside special portals or during active role simulation */}
       {isSuperOrAdmin && (portalMode !== 'public' || previewRole !== null) && (

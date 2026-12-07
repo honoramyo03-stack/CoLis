@@ -110,6 +110,8 @@ export function AdminDashboardView() {
     profile,
     effectiveRole,
     signInWithGoogle,
+    signInLoading,
+    authError,
     setPreviewRole,
     setPreviewAgencyId,
   } = useAuth();
@@ -660,10 +662,16 @@ export function AdminDashboardView() {
           <button
             type="button"
             onClick={() => void signInWithGoogle()}
-            className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl min-h-[48px]"
+            disabled={signInLoading}
+            className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl min-h-[48px]"
           >
-            Connexion Administrateur
+            {signInLoading ? 'Ouverture de la connexion...' : 'Connexion Administrateur'}
           </button>
+          {authError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 text-left">
+              {authError}
+            </div>
+          )}
         </div>
       </div>
     );
