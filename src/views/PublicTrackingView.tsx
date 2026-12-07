@@ -70,14 +70,10 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const [myDisputes, setMyDisputes] = useState<Dispute[]>([]);
 
   const todayDateKey = useMemo(() => getTodayDateKey(), []);
-  const sampleCodes = useMemo(
-    () => [`${todayDateKey}-0001`, `${todayDateKey}-0002`, `${todayDateKey}-0003`],
-    [todayDateKey]
-  );
 
   // Tariff Estimator state
-  const [estOrigin, setEstOrigin] = useState('antananarivo');
-  const [estDest, setEstDest] = useState('mananara_nord');
+  const [estOrigin, setEstOrigin] = useState('');
+  const [estDest, setEstDest] = useState('');
   const [estWeight, setEstWeight] = useState(5);
   const [estDims, setEstDims] = useState('40x30x25');
   const [estMode, setEstMode] = useState<TransportMode>('standard');
@@ -86,8 +82,8 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
 
   // Client shipment request modal state
   const [showNewRequest, setShowNewRequest] = useState(false);
-  const [reqOriginId, setReqOriginId] = useState('antananarivo');
-  const [reqDestId, setReqDestId] = useState('mananara_nord');
+  const [reqOriginId, setReqOriginId] = useState('');
+  const [reqDestId, setReqDestId] = useState('');
   const [reqSenderName, setReqSenderName] = useState('');
   const [reqSenderPhone, setReqSenderPhone] = useState('');
   const [reqRecipientName, setReqRecipientName] = useState('');
@@ -112,6 +108,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
       const [ag, tf] = await Promise.all([fetchAgencies(), fetchTariffs()]);
       setAgencies(ag);
       setTariffs(tf);
+      if (ag.length > 0) {
+        const firstId = ag[0].id;
+        const lastId = ag[ag.length - 1].id;
+        setEstOrigin((prev) => prev || firstId);
+        setEstDest((prev) => prev || lastId);
+        setReqOriginId((prev) => prev || firstId);
+        setReqDestId((prev) => prev || lastId);
+      }
     })();
   }, []);
 
@@ -305,25 +309,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           </button>
         </form>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>Exemples du jour :</span>
-            {sampleCodes.map((sample) => (
-              <button
-                key={sample}
-                type="button"
-                onClick={() => {
-                  setCodeInput(sample);
-                  setSubTab('track');
-                  void performLookup(sample);
-                }}
-                className="font-mono text-xs px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors min-h-[34px]"
-              >
-                {sample}
-              </button>
-            ))}
-          </div>
-
+        <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
           {/* Segmented Sub-navigation */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             {[
@@ -717,6 +703,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                   onChange={(e) => setEstOrigin(e.target.value)}
                   className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
                 >
+                  {agencies.length === 0 && <option value="">Aucune agence configurée</option>}
                   {agencies.map((a) => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
@@ -729,6 +716,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                   onChange={(e) => setEstDest(e.target.value)}
                   className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
                 >
+                  {agencies.length === 0 && <option value="">Aucune agence configurée</option>}
                   {agencies.map((a) => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
@@ -822,7 +810,12 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
       {/* TAB 4: Agencies Directory */}
       {subTab === 'agencies' && (
         <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {agencies.map((ag) => (
+          {agencies.length === 0 ? (
+            <div className="sm:col-span-2 bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+              Aucune agence enregistrée pour le moment.
+            </div>
+          ) : (
+            agencies.map((ag) => (
             <div key={ag.id} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -851,7 +844,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 {ag.managerName && <div>Responsable : {ag.managerName}</div>}
               </div>
             </div>
-          ))}
+          )))}
         </section>
       )}
 

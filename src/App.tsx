@@ -6,7 +6,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminDashboardView } from './views/AdminDashboardView';
 import { AgentMobileView } from './views/AgentMobileView';
 import { PublicTrackingView } from './views/PublicTrackingView';
-import { ROLE_LABELS, UserRole } from './types/logistics';
+import { fetchAgencies } from './services/logisticsService';
+import { Agency, ROLE_LABELS, UserRole } from './types/logistics';
 
 function formatClockWithSeconds(now: Date): string {
   return now.toLocaleTimeString('fr-FR', {
@@ -38,6 +39,7 @@ function MainShell() {
 
   const [initialTrackCode, setInitialTrackCode] = useState<string>('');
   const [clockText, setClockText] = useState<string>(() => formatClockWithSeconds(new Date()));
+  const [agencies, setAgencies] = useState<Agency[]>([]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -55,6 +57,12 @@ function MainShell() {
   }, []);
 
   const isSuperOrAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+
+  useEffect(() => {
+    if (!isSuperOrAdmin) return;
+    void fetchAgencies().then(setAgencies).catch(() => {});
+  }, [isSuperOrAdmin]);
+
   const activeViewMode: 'public' | 'agent' | 'admin' =
     isSuperOrAdmin && previewRole
       ? previewRole === 'client' || previewRole === 'recipient'
@@ -179,14 +187,16 @@ function MainShell() {
               </select>
               <select
                 aria-label="Agence active"
-                value={previewAgencyId || profile.agencyId || 'antananarivo'}
+                value={previewAgencyId || profile.agencyId || ''}
                 onChange={(e) => setPreviewAgencyId(e.target.value)}
                 className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
               >
-                <option value="antananarivo">Agence : Antananarivo</option>
-                <option value="toamasina">Agence : Toamasina</option>
-                <option value="soanierana_ivongo">Agence : Soanierana-Ivongo</option>
-                <option value="mananara_nord">Agence : Mananara Nord</option>
+                <option value="">Agence : {agencies.length === 0 ? 'Aucune agence' : 'Par défaut'}</option>
+                {agencies.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    Agence : {ag.city}
+                  </option>
+                ))}
               </select>
               {previewRole && (
                 <button

@@ -58,7 +58,6 @@ import {
   savePortalAccess,
   saveTariff,
   saveVehicle,
-  seedCorridorDemoData,
   updateDisputeStatus,
   updateParcelCheckpoint,
   updateParcelDetailsAdmin,
@@ -408,26 +407,10 @@ export function AdminDashboardView() {
     [activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared]
   );
 
-  const handleSeedDemo = async () => {
-    if (!firebaseUser) return;
-    setLoading(true);
-    try {
-      await seedCorridorDemoData({
-        uid: firebaseUser.uid,
-        displayName: profile?.displayName || firebaseUser.displayName || 'Super Admin',
-        role: effectiveRole,
-      });
-      await loadAllData();
-      notify('Données de démonstration initialisées.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const openCreateParcelModal = () => {
     setEditingParcel(null);
-    setCOrigin('antananarivo');
-    setCDest('mananara_nord');
+    setCOrigin(agencies[0]?.id || '');
+    setCDest(agencies[agencies.length - 1]?.id || agencies[0]?.id || '');
     setCSender('');
     setCSenderPhone('');
     setCRecipient('');
@@ -480,7 +463,10 @@ export function AdminDashboardView() {
     const origin = agencies.find((a) => a.id === cOrigin) || agencies[0];
     const dest = agencies.find((a) => a.id === cDest) || agencies[agencies.length - 1];
     const veh = vehicles.find((v) => v.id === cVehicleId);
-    if (!origin || !dest) return;
+    if (!origin || !dest) {
+      notify('Veuillez d’abord ajouter au moins une agence avant de créer un colis.', 'warning');
+      return;
+    }
 
     const payload = {
       originAgency: origin,
@@ -755,7 +741,7 @@ export function AdminDashboardView() {
     setAgEmail('');
     setAgPhone('');
     setAgRole('agent');
-    setAgAgencyId(agencies[0]?.id || 'antananarivo');
+    setAgAgencyId(agencies[0]?.id || '');
     setAgStatus('active');
     setAgPinCode('');
     setAgBadgeNumber('');
@@ -783,8 +769,8 @@ export function AdminDashboardView() {
 
   const openAddTariffModal = () => {
     setEditingTariff(null);
-    const defaultOrigin = agencies[0]?.id || 'antananarivo';
-    const defaultDest = agencies[agencies.length - 1]?.id || 'mananara_nord';
+    const defaultOrigin = agencies[0]?.id || '';
+    const defaultDest = agencies[agencies.length - 1]?.id || agencies[0]?.id || '';
     setTfOrigin(defaultOrigin);
     setTfDest(defaultDest);
     setTfLabel('');
@@ -864,14 +850,6 @@ export function AdminDashboardView() {
           >
             <Plus className="w-4 h-4" />
             Créer un colis
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSeedDemo()}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl min-h-[42px]"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Initialiser données démo
           </button>
         </div>
       </aside>
@@ -1497,6 +1475,11 @@ export function AdminDashboardView() {
               </div>
             </div>
 
+            {agencies.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+                Aucune agence enregistrée. Cliquez sur « Ajouter une agence » pour configurer votre réseau.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {agencies
                 .filter((ag) => {
@@ -1642,6 +1625,7 @@ export function AdminDashboardView() {
                   </div>
                 ))}
             </div>
+            )}
           </div>
         )}
 
@@ -1927,6 +1911,11 @@ export function AdminDashboardView() {
               </div>
 
               <div className="divide-y divide-slate-100">
+                {tariffs.length === 0 && (
+                  <p className="py-6 text-sm text-slate-500 text-center">
+                    Aucune grille tarifaire enregistrée. Cliquez sur « Ajouter une grille de prix » pour commencer.
+                  </p>
+                )}
                 {tariffs.map((t) => {
                   const draft = tariffDrafts[t.id] || t;
                   const updateDraft = (patch: Partial<Tariff>) => {

@@ -136,7 +136,11 @@ export function AgentMobileView() {
   };
 
   const handleStatusUpdate = async (targetStatus: ParcelStatus) => {
-    if (!firebaseUser || !activeParcel || !currentAgency) return;
+    if (!firebaseUser || !activeParcel) return;
+    if (!currentAgency) {
+      pushNotification('Aucune agence enregistrée. Demandez à l’administration d’ajouter au moins une agence.', 'warning');
+      return;
+    }
     if (profile?.pinCode && targetStatus === 'livre' && pinInput !== profile.pinCode) {
       pushNotification(`Code PIN agent requis pour confirmer la livraison finale (PIN: ${profile.pinCode}).`, 'warning', true);
       return;
@@ -234,7 +238,7 @@ export function AgentMobileView() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              {ROLE_LABELS[effectiveRole]} · Agence : {currentAgency?.city || 'Antananarivo'}
+              {ROLE_LABELS[effectiveRole]} · Agence : {currentAgency?.city || 'Non assignée'}
             </p>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
               Bonjour, {profile?.displayName || firebaseUser.displayName || 'Agent'}

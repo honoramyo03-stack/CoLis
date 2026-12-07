@@ -139,8 +139,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName: user.displayName || user.email?.split('@')[0] || 'Utilisateur',
           phone: user.phoneNumber || '',
           role: assignedRole,
-          agencyId: assignedRole !== 'client' ? 'antananarivo' : '',
-          agencyName: assignedRole !== 'client' ? 'Antananarivo — Ambodivona' : '',
+          agencyId: '',
+          agencyName: '',
           status: 'active',
           pinCode: isBootstrapSuper ? '1234' : '',
           ...(resolvedPortalRole && activePortalKey ? { portalKey: activePortalKey } : {}),
@@ -156,8 +156,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (isBootstrapSuper && existing.role !== 'super_admin') {
           await updateDoc(userRef, {
             role: 'super_admin',
-            agencyId: existing.agencyId || 'antananarivo',
-            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            agencyId: existing.agencyId || '',
+            agencyName: existing.agencyName || '',
             lastDevice: device,
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -167,8 +167,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           await updateDoc(userRef, {
             role: resolvedPortalRole,
             portalKey: activePortalKey,
-            agencyId: existing.agencyId || 'antananarivo',
-            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            agencyId: existing.agencyId || '',
+            agencyName: existing.agencyName || '',
             lastDevice: device,
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -177,8 +177,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ...existing,
             role: resolvedPortalRole,
             portalKey: activePortalKey,
-            agencyId: existing.agencyId || 'antananarivo',
-            agencyName: existing.agencyName || 'Antananarivo — Ambodivona',
+            agencyId: existing.agencyId || '',
+            agencyName: existing.agencyName || '',
             lastDevice: device,
           });
         } else {
@@ -284,7 +284,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const canPreview = baseRole === 'super_admin' || baseRole === 'admin';
   const effectiveRole: UserRole = canPreview && previewRole ? previewRole : baseRole;
   const effectiveAgencyId =
-    (canPreview && previewAgencyId) || profile?.agencyId || 'antananarivo';
+    (canPreview && previewAgencyId) || profile?.agencyId || '';
 
   return (
     <AuthContext.Provider
