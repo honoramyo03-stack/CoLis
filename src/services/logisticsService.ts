@@ -18,14 +18,17 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ActivityLog,
   Agency,
+  Checkpoint,
   Customer,
   Dispute,
+  EntityPhoto,
   PARCEL_STATUS_META,
   Parcel,
   ParcelEvent,
   ParcelStatus,
   PaymentMethod,
   PaymentStatus,
+  PhotoEntityCollection,
   PortalAccess,
   ScanMethod,
   Tariff,
@@ -517,6 +520,7 @@ export interface CreateParcelInput {
   assignedVehiclePlate?: string;
   parcelPhotoDataUrl?: string;
   internalComments?: string;
+  photoCount?: number;
 }
 
 export async function createParcel(
@@ -564,6 +568,7 @@ export async function createParcel(
     internalComments: input.internalComments || '',
     disputeStatus: 'aucun',
     isArchived: false,
+    ...(typeof input.photoCount === 'number' && input.photoCount > 0 ? { photoCount: input.photoCount } : {}),
     createdByUid: actor.uid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -945,5 +950,211 @@ export async function fetchActivityLogs(): Promise<ActivityLog[]> {
     return snap.docs.map((d) => d.data() as ActivityLog);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'activityLogs');
+  }
+}
+
+// --- Dynamic Corridor Checkpoints (Public Tracking Map + Admin Control) ---
+export async function fetchCheckpoints(): Promise<Checkpoint[]> {
+  try {
+    const q = query(collection(db, 'checkpoints'), orderBy('order', 'asc'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as Checkpoint);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'checkpoints');
+  }
+}
+
+export async function saveCheckpoint(
+  cp: Omit<Checkpoint, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  try {
+    const ref = doc(db, 'checkpoints', cp.id);
+    const payload = {
+      id: cp.id,
+      name: cp.name.trim(),
+      city: cp.city.trim(),
+      subtitle: (cp.subtitle || '').trim(),
+      order: Math.min(50, Math.max(1, Math.round(Number(cp.order) || 1))),
+      ...(cp.agencyId ? { agencyId: cp.agencyId } : {}),
+      isActive: Boolean(cp.isActive),
+    };
+    if (isNew) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const existingSnap = await getDoc(ref);
+      if (!existingSnap.exists()) {
+        await setDoc(ref, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `checkpoints/${cp.id}`);
+  }
+}
+
+export async function deleteCheckpoint(checkpointId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'checkpoints', checkpointId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `checkpoints/${checkpointId}`);
+  }
+}
+
+// --- Unlimited Entity Photos Subcollection ---
+export async function fetchEntityPhotos(
+  col: PhotoEntityCollection,
+  entityId: string
+): Promise<EntityPhoto[]> {
+  if (!entityId) return [];
+  try {
+    const q = query(
+      collection(db, col, entityId, 'photos'),
+      orderBy('createdAt', 'asc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as EntityPhoto);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${col}/${entityId}/photos`);
+  }
+}
+
+export async function syncEntityPhotos(
+  col: PhotoEntityCollection,
+  entityId: string,
+  uploadedByUid: string,
+  newPhotos: Array<{ dataUrl: string; fileName?: string }>,
+  removedPhotoIds: string[]
+): Promise<number> {
+  try {
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    for (const rmId of removedPhotoIds) {
+      if (!rmId) continue;
+      ops.push((batch) => {
+        batch.delete(doc(db, col, entityId, 'photos', rmId));
+      });
+    }
+
+    for (const item of newPhotos) {
+      if (!item.dataUrl) continue;
+      const photoId = makeId('PHT');
+      ops.push((batch) => {
+        batch.set(doc(db, col, entityId, 'photos', photoId), {
+          id: photoId,
+          dataUrl: item.dataUrl,
+          fileName: (item.fileName || 'photo.jpg').slice(0, 160),
+          uploadedByUid,
+          createdAt: serverTimestamp(),
+        });
+      });
+    }
+
+    const CHUNK = 200;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + CHUNK).forEach((fn) => fn(batch));
+      await batch.commit();
+    }
+
+    const finalSnap = await getDocs(query(collection(db, col, entityId, 'photos'), limit(500)));
+    const count = finalSnap.size;
+    try {
+      await updateDoc(doc(db, col, entityId), {
+        photoCount: count,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-admin creators (e.g. clients on parcel creation) set initial photoCount at creation time
+    }
+    return count;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${col}/${entityId}/photos`);
+  }
+}
+
+// --- Full Operational Data Purge (Super Admin / Admin Reset) ---
+async function deleteCollectionDocs(pathSegments: string[]): Promise<number> {
+  let deleted = 0;
+  while (true) {
+    const colRef = collection(db, pathSegments[0], ...pathSegments.slice(1));
+    const snap = await getDocs(query(colRef, limit(200)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    deleted += snap.size;
+    if (snap.size < 200) break;
+  }
+  return deleted;
+}
+
+export async function purgeAllOperationalData(currentUserUid: string): Promise<number> {
+  try {
+    let totalDeleted = 0;
+
+    // 1. Parcels + events + photos
+    while (true) {
+      const parcelsSnap = await getDocs(query(collection(db, 'parcels'), limit(100)));
+      if (parcelsSnap.empty) break;
+      for (const pDoc of parcelsSnap.docs) {
+        totalDeleted += await deleteCollectionDocs(['parcels', pDoc.id, 'events']);
+        totalDeleted += await deleteCollectionDocs(['parcels', pDoc.id, 'photos']);
+        totalDeleted += await deleteCollectionDocs(['trackingPublic', pDoc.id, 'events']);
+        await deleteDoc(doc(db, 'trackingPublic', pDoc.id)).catch(() => {});
+        await deleteDoc(pDoc.ref);
+        totalDeleted += 1;
+      }
+      if (parcelsSnap.size < 100) break;
+    }
+
+    // 2. Agencies, vehicles, customers (+ their photos)
+    for (const colName of ['agencies', 'vehicles', 'customers'] as const) {
+      while (true) {
+        const snap = await getDocs(query(collection(db, colName), limit(100)));
+        if (snap.empty) break;
+        for (const d of snap.docs) {
+          totalDeleted += await deleteCollectionDocs([colName, d.id, 'photos']);
+          await deleteDoc(d.ref);
+          totalDeleted += 1;
+        }
+        if (snap.size < 100) break;
+      }
+    }
+
+    // 3. Tariffs, disputes, checkpoints, activityLogs
+    for (const colName of ['tariffs', 'disputes', 'checkpoints', 'activityLogs'] as const) {
+      totalDeleted += await deleteCollectionDocs([colName]);
+    }
+
+    // 4. Non-super-admin users (+ their photos)
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(200)));
+    for (const uDoc of usersSnap.docs) {
+      const data = uDoc.data() as UserProfile;
+      if (uDoc.id === currentUserUid || data.role === 'super_admin') continue;
+      totalDeleted += await deleteCollectionDocs(['users', uDoc.id, 'photos']);
+      await deleteDoc(uDoc.ref);
+      totalDeleted += 1;
+    }
+
+    // 5. Today's daily counter (direct doc delete since list is disabled)
+    await deleteDoc(doc(db, 'counters', getTodayDateKey())).catch(() => {});
+
+    return totalDeleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'purgeAllOperationalData');
   }
 }

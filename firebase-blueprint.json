@@ -22,6 +22,7 @@
         "address": { "type": "string", "maxLength": 240 },
         "notes": { "type": "string", "maxLength": 500 },
         "portalKey": { "type": "string", "maxLength": 64 },
+        "photoCount": { "type": "integer" },
         "lastDevice": { "type": "string", "maxLength": 200 },
         "lastLoginAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -84,6 +85,7 @@
         "isActive": { "type": "boolean" },
         "isBlocked": { "type": "boolean" },
         "blockReason": { "type": "string", "maxLength": 240 },
+        "photoCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -129,6 +131,7 @@
         "status": { "type": "string", "enum": ["at_agency", "in_transit", "maintenance"] },
         "gpsDeviceId": { "type": "string", "maxLength": 64 },
         "isActive": { "type": "boolean" },
+        "photoCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -148,6 +151,7 @@
         "isBlocked": { "type": "boolean" },
         "blockReason": { "type": "string", "maxLength": 240 },
         "notes": { "type": "string", "maxLength": 500 },
+        "photoCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -196,6 +200,7 @@
         "internalComments": { "type": "string", "maxLength": 1000 },
         "disputeStatus": { "type": "string", "enum": ["aucun", "ouvert", "resolu"] },
         "isArchived": { "type": "boolean" },
+        "photoCount": { "type": "integer" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -309,6 +314,36 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "actorUid", "actorName", "actorRole", "action", "createdAt"]
+    },
+    "Checkpoint": {
+      "title": "Checkpoint",
+      "description": "Point de contrôle configurable sur le trajet du suivi public.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 120 },
+        "order": { "type": "integer" },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "city", "order", "isActive", "createdAt", "updatedAt"]
+    },
+    "EntityPhoto": {
+      "title": "EntityPhoto",
+      "description": "Photo jointe en sous-collection pour client, colis, agent, agence ou véhicule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dataUrl": { "type": "string", "minLength": 10, "maxLength": 350000 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dataUrl", "uploadedByUid", "createdAt"]
     }
   },
   "firestore": {
@@ -367,6 +402,30 @@
     "/activityLogs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Journaux d'activité opérationnelle et sécurité."
+    },
+    "/checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/Checkpoint" },
+      "description": "Points de contrôle du suivi client gérés par l'administration."
+    },
+    "/users/{uid}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos illimitées associées à un agent ou utilisateur."
+    },
+    "/agencies/{agencyId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos illimitées associées à une agence."
+    },
+    "/vehicles/{vehicleId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos illimitées associées à un véhicule."
+    },
+    "/customers/{customerId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos illimitées associées à un client."
+    },
+    "/parcels/{parcelId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos illimitées associées à un colis."
     }
   }
 }

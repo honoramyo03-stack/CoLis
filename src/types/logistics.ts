@@ -187,6 +187,7 @@ export interface UserProfile {
   address?: string;
   notes?: string;
   portalKey?: string;
+  photoCount?: number;
   lastDevice?: string;
   lastLoginAt?: unknown;
   createdAt?: unknown;
@@ -216,6 +217,7 @@ export interface Agency {
   isActive: boolean;
   isBlocked?: boolean;
   blockReason?: string;
+  photoCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -251,6 +253,7 @@ export interface Vehicle {
   status: 'at_agency' | 'in_transit' | 'maintenance';
   gpsDeviceId?: string;
   isActive?: boolean;
+  photoCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -265,6 +268,7 @@ export interface Customer {
   isBlocked: boolean;
   blockReason?: string;
   notes?: string;
+  photoCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -305,6 +309,7 @@ export interface Parcel {
   internalComments?: string;
   disputeStatus?: DisputeStatus;
   isArchived?: boolean;
+  photoCount?: number;
   createdByUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -387,6 +392,28 @@ export interface ActivityLog {
   deviceInfo?: string;
   createdAt?: unknown;
 }
+
+export interface Checkpoint {
+  id: string;
+  name: string;
+  city: string;
+  subtitle?: string;
+  order: number;
+  agencyId?: string;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EntityPhoto {
+  id: string;
+  dataUrl: string;
+  fileName?: string;
+  uploadedByUid: string;
+  createdAt?: unknown;
+}
+
+export type PhotoEntityCollection = 'customers' | 'parcels' | 'users' | 'agencies' | 'vehicles';
 
 export function formatMGA(amount: number): string {
   return `${Math.round(amount).toLocaleString('fr-FR')} Ar`;

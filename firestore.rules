@@ -98,7 +98,7 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'agencyId', 'agencyName', 'status', 'pinCode', 'badgeNumber', 'jobTitle', 'address', 'notes', 'portalKey', 'lastDevice', 'lastLoginAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'agencyId', 'agencyName', 'status', 'pinCode', 'badgeNumber', 'jobTitle', 'address', 'notes', 'portalKey', 'photoCount', 'lastDevice', 'lastLoginAt', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -113,6 +113,7 @@ service cloud.firestore {
         && (!('address' in data) || (data.address is string && data.address.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('portalKey' in data) || (data.portalKey is string && data.portalKey.size() <= 64))
+        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && (!('lastDevice' in data) || (data.lastDevice is string && data.lastDevice.size() <= 200))
         && (!('lastLoginAt' in data) || isValidTimestamp(data.lastLoginAt))
         && isValidTimestamp(data.createdAt)
@@ -148,7 +149,7 @@ service cloud.firestore {
 
     function isValidAgency(data) {
       return data.keys().hasAll(['id', 'code', 'name', 'city', 'corridorOrder', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'code', 'name', 'city', 'corridorOrder', 'address', 'phone', 'openingHours', 'openDays', 'managerName', 'managerUid', 'isActive', 'isBlocked', 'blockReason', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'city', 'corridorOrder', 'address', 'phone', 'openingHours', 'openDays', 'managerName', 'managerUid', 'isActive', 'isBlocked', 'blockReason', 'photoCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.code is string && data.code.size() >= 2 && data.code.size() <= 16
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
@@ -163,6 +164,7 @@ service cloud.firestore {
         && data.isActive is bool
         && (!('isBlocked' in data) || (data.isBlocked is bool))
         && (!('blockReason' in data) || (data.blockReason is string && data.blockReason.size() <= 240))
+        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -188,7 +190,7 @@ service cloud.firestore {
 
     function isValidVehicle(data) {
       return data.keys().hasAll(['id', 'plateNumber', 'type', 'capacityKg', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'plateNumber', 'model', 'type', 'capacityKg', 'driverUid', 'driverName', 'driverPhone', 'currentAgencyId', 'nextAgencyId', 'status', 'gpsDeviceId', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'plateNumber', 'model', 'type', 'capacityKg', 'driverUid', 'driverName', 'driverPhone', 'currentAgencyId', 'nextAgencyId', 'status', 'gpsDeviceId', 'isActive', 'photoCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.plateNumber is string && data.plateNumber.size() >= 2 && data.plateNumber.size() <= 32
         && (!('model' in data) || (data.model is string && data.model.size() <= 100))
@@ -202,13 +204,14 @@ service cloud.firestore {
         && data.status in ['at_agency', 'in_transit', 'maintenance']
         && (!('gpsDeviceId' in data) || (data.gpsDeviceId is string && data.gpsDeviceId.size() <= 64))
         && (!('isActive' in data) || (data.isActive is bool))
+        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['id', 'fullName', 'phone', 'isBlocked', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'address', 'totalParcels', 'isBlocked', 'blockReason', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'address', 'totalParcels', 'isBlocked', 'blockReason', 'notes', 'photoCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
         && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 40
@@ -218,6 +221,7 @@ service cloud.firestore {
         && data.isBlocked is bool
         && (!('blockReason' in data) || (data.blockReason is string && data.blockReason.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -236,7 +240,7 @@ service cloud.firestore {
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
           'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
-          'internalComments', 'disputeStatus', 'isArchived', 'createdByUid', 'createdAt', 'updatedAt'
+          'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.trackingCode) && data.trackingCode.size() >= 6 && data.trackingCode.size() <= 32
         && data.originAgencyId is string && data.originAgencyId.size() <= 64
@@ -273,6 +277,7 @@ service cloud.firestore {
         && (!('internalComments' in data) || (data.internalComments is string && data.internalComments.size() <= 1000))
         && (!('disputeStatus' in data) || (data.disputeStatus in ['aucun', 'ouvert', 'resolu']))
         && (!('isArchived' in data) || (data.isArchived is bool))
+        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidId(data.createdByUid)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -366,6 +371,30 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
+    function isValidCheckpoint(data) {
+      return data.keys().hasAll(['id', 'name', 'city', 'order', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'city', 'subtitle', 'order', 'agencyId', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 120))
+        && data.order is int && data.order >= 1 && data.order <= 50
+        && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
+        && data.isActive is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEntityPhoto(data) {
+      return data.keys().hasAll(['id', 'dataUrl', 'uploadedByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'dataUrl', 'fileName', 'uploadedByUid', 'createdAt'])
+        && isValidId(data.id)
+        && data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 350000
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 160))
+        && isValidId(data.uploadedByUid) && data.uploadedByUid == request.auth.uid
+        && isValidTimestamp(data.createdAt);
+    }
+
     // --- Collection Rules ---
 
     match /users/{uid} {
@@ -394,6 +423,16 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'portalKey', 'agencyId', 'agencyName', 'lastDevice', 'lastLoginAt', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid && existing().role != 'super_admin';
+
+      match /photos/{photoId} {
+        allow get: if isVerified() && isValidId(uid) && isValidId(photoId) && (isOwner(uid) || isAdmin());
+        allow list: if isVerified() && isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow create: if isAdmin() && isValidId(uid) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(uid));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(uid) && isValidId(photoId);
+      }
     }
 
     match /admins/{uid} {
@@ -437,6 +476,16 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(agencyId) && isValidAgency(incoming())
         && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(agencyId);
+
+      match /photos/{photoId} {
+        allow get: if isVerified() && isValidId(agencyId) && isValidId(photoId);
+        allow list: if isVerified() && isValidId(agencyId);
+        allow create: if isAdmin() && isValidId(agencyId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/agencies/$(agencyId));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(agencyId) && isValidId(photoId);
+      }
     }
 
     match /tariffs/{tariffId} {
@@ -459,6 +508,16 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentAgencyId', 'nextAgencyId', 'updatedAt'])
         );
       allow delete: if isAdmin() && isValidId(vehicleId);
+
+      match /photos/{photoId} {
+        allow get: if isOperationalStaff() && isValidId(vehicleId) && isValidId(photoId);
+        allow list: if isOperationalStaff() && isValidId(vehicleId);
+        allow create: if isAdmin() && isValidId(vehicleId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/vehicles/$(vehicleId));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(vehicleId) && isValidId(photoId);
+      }
     }
 
     match /customers/{customerId} {
@@ -474,6 +533,16 @@ service cloud.firestore {
           (incoming().isBlocked == existing().isBlocked && incoming().diff(existing()).affectedKeys().hasOnly(['totalParcels', 'notes', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(customerId);
+
+      match /photos/{photoId} {
+        allow get: if isOperationalStaff() && isValidId(customerId) && isValidId(photoId);
+        allow list: if isOperationalStaff() && isValidId(customerId);
+        allow create: if isOperationalStaff() && isValidId(customerId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/customers/$(customerId));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(customerId) && isValidId(photoId);
+      }
     }
 
     match /parcels/{parcelId} {
@@ -533,6 +602,26 @@ service cloud.firestore {
           );
         allow update: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId) && isValidParcelEvent(incoming());
         allow delete: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId);
+      }
+
+      match /photos/{photoId} {
+        allow get: if isVerified() && isValidId(parcelId) && isValidId(photoId) && (
+          isOperationalStaff() ||
+          get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+        );
+        allow list: if isVerified() && isValidId(parcelId) && (
+          isOperationalStaff() ||
+          get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+        );
+        allow create: if isVerified() && isValidId(parcelId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/parcels/$(parcelId))
+          && (
+            isAgencyManager() ||
+            getAfter(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+          );
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(parcelId) && isValidId(photoId);
       }
     }
 
@@ -595,7 +684,22 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isVerified() && isValidId(logId) && isValidActivityLog(incoming())
         && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(logId);
+    }
+
+    match /checkpoints/{checkpointId} {
+      allow get: if isValidId(checkpointId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(checkpointId) && isValidCheckpoint(incoming())
+        && incoming().id == checkpointId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(checkpointId) && isValidCheckpoint(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(checkpointId);
     }
   }
 }

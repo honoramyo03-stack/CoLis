@@ -1,25 +1,87 @@
 import React from 'react';
-import { ParcelStatus } from '../types/logistics';
+import { Agency, Checkpoint, ParcelStatus } from '../types/logistics';
 
 interface CorridorMapSvgProps {
   originCity?: string;
   destinationCity?: string;
+  currentCheckpoint?: string;
   status?: ParcelStatus;
   progress?: number;
+  checkpoints?: Checkpoint[];
+  agencies?: Agency[];
 }
 
-const CHECKPOINTS = [
-  { id: 'antananarivo', city: 'Antananarivo', sub: 'Hub Ambodivona · PK 0', x: 70 },
-  { id: 'toamasina', city: 'Toamasina', sub: 'Hub Portuaire · PK 355', x: 255 },
-  { id: 'soanierana_ivongo', city: 'Soanierana-Ivongo', sub: 'Relais Est · PK 520', x: 445 },
-  { id: 'mananara_nord', city: 'Mananara Nord', sub: 'Terminus Nord · PK 685', x: 630 },
-];
+export function CorridorMapSvg({
+  currentCheckpoint,
+  status,
+  progress = 0,
+  checkpoints = [],
+  agencies = [],
+}: CorridorMapSvgProps) {
+  const activeCheckpoints = checkpoints.filter((c) => c.isActive !== false);
+  const nodes =
+    activeCheckpoints.length > 0
+      ? [...activeCheckpoints]
+          .sort((a, b) => a.order - b.order)
+          .map((c) => ({
+            id: c.id,
+            city: c.city || c.name,
+            sub: c.subtitle || c.name,
+            name: c.name,
+          }))
+      : agencies
+          .filter((a) => a.isActive !== false && !a.isBlocked)
+          .sort((a, b) => (a.corridorOrder || 1) - (b.corridorOrder || 1))
+          .map((a) => ({
+            id: a.id,
+            city: a.city,
+            sub: a.name,
+            name: a.name,
+          }));
 
-export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
+  if (nodes.length === 0) {
+    return (
+      <div className="border border-dashed border-slate-200 rounded-xl p-5 text-center text-xs text-slate-500">
+        Aucun point de contrôle configuré pour le moment. L&apos;administration peut en ajouter dans l&apos;espace dédié.
+      </div>
+    );
+  }
+
   const clamped = Math.max(0, Math.min(100, progress));
-  const startX = 70;
-  const endX = 630;
-  const fillWidth = ((endX - startX) * clamped) / 100;
+  const viewWidth = Math.max(700, nodes.length * 165);
+  const startX = nodes.length === 1 ? viewWidth / 2 : 80;
+  const endX = nodes.length === 1 ? viewWidth / 2 : viewWidth - 80;
+  const span = Math.max(1, endX - startX);
+
+  const normalizedCp = (currentCheckpoint || '').trim().toLowerCase();
+  const matchedIndex = normalizedCp
+    ? nodes.findIndex(
+        (n) =>
+          n.name.toLowerCase() === normalizedCp ||
+          n.city.toLowerCase() === normalizedCp ||
+          normalizedCp.includes(n.city.toLowerCase()) ||
+          n.name.toLowerCase().includes(normalizedCp)
+      )
+    : -1;
+
+  const progressIndex =
+    nodes.length > 1 && clamped > 0
+      ? Math.min(nodes.length - 1, Math.round((clamped / 100) * (nodes.length - 1)))
+      : clamped > 0
+      ? 0
+      : -1;
+
+  const activeIndex = matchedIndex >= 0 ? matchedIndex : progressIndex;
+  const effectiveRatio =
+    nodes.length <= 1
+      ? clamped > 0
+        ? 1
+        : 0
+      : activeIndex >= 0
+      ? Math.max(clamped / 100, activeIndex / (nodes.length - 1))
+      : clamped / 100;
+  const fillWidth = span * Math.max(0, Math.min(1, effectiveRatio));
+
   const isAlert = status === 'signale_perdu' || status === 'annule';
   const isDelayed = status === 'en_retard';
   const strokeColor = isAlert ? '#DC2626' : isDelayed ? '#D97706' : '#047857';
@@ -27,21 +89,23 @@ export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
   return (
     <div className="w-full overflow-x-auto">
       <svg
-        viewBox="0 0 700 132"
+        viewBox={`0 0 ${viewWidth} 136`}
         className="w-full min-w-[540px] h-auto"
         role="img"
-        aria-label="Corridor logistique Antananarivo Toamasina Mananara Nord"
+        aria-label="Points de contrôle du suivi colis"
       >
-        <line
-          x1={startX}
-          y1={46}
-          x2={endX}
-          y2={46}
-          stroke="#E2E8F0"
-          strokeWidth={6}
-          strokeLinecap="round"
-        />
-        {clamped > 0 && (
+        {nodes.length > 1 && (
+          <line
+            x1={startX}
+            y1={46}
+            x2={endX}
+            y2={46}
+            stroke="#E2E8F0"
+            strokeWidth={6}
+            strokeLinecap="round"
+          />
+        )}
+        {nodes.length > 1 && clamped > 0 && (
           <line
             x1={startX}
             y1={46}
@@ -53,19 +117,18 @@ export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
           />
         )}
 
-        {CHECKPOINTS.map((cp, index) => {
-          const threshold = index * 32;
-          const reached = clamped >= threshold && clamped > 0;
-          const isCurrent =
-            (index === 0 && clamped > 0 && clamped < 32) ||
-            (index === 1 && clamped >= 32 && clamped < 64) ||
-            (index === 2 && clamped >= 64 && clamped < 86) ||
-            (index === 3 && clamped >= 86);
+        {nodes.map((cp, index) => {
+          const x =
+            nodes.length === 1
+              ? startX
+              : startX + (span * index) / (nodes.length - 1);
+          const reached = activeIndex >= 0 ? index <= activeIndex : false;
+          const isCurrent = activeIndex === index && clamped > 0;
 
           return (
             <g key={cp.id}>
               <circle
-                cx={cp.x}
+                cx={x}
                 cy={46}
                 r={isCurrent ? 12 : 9}
                 fill={reached ? strokeColor : '#FFFFFF'}
@@ -74,7 +137,7 @@ export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
               />
               {isCurrent && (
                 <circle
-                  cx={cp.x}
+                  cx={x}
                   cy={46}
                   r={18}
                   fill="none"
@@ -84,7 +147,7 @@ export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
                 />
               )}
               <text
-                x={cp.x}
+                x={x}
                 y={82}
                 textAnchor="middle"
                 fontFamily="Plus Jakarta Sans, sans-serif"
@@ -92,17 +155,17 @@ export function CorridorMapSvg({ status, progress = 0 }: CorridorMapSvgProps) {
                 fontWeight={isCurrent || reached ? '700' : '600'}
                 fill="#0F172A"
               >
-                {cp.city}
+                {cp.city.slice(0, 22)}
               </text>
               <text
-                x={cp.x}
+                x={x}
                 y={100}
                 textAnchor="middle"
                 fontFamily="DM Sans, sans-serif"
                 fontSize="10.5"
                 fill="#64748B"
               >
-                {cp.sub}
+                {cp.sub.slice(0, 26)}
               </text>
             </g>
           );

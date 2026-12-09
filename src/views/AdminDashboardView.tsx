@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   Building2,
+  Camera,
   Check,
   Copy,
   CreditCard,
@@ -15,6 +16,7 @@ import {
   History,
   Link2,
   Lock,
+  MapPin,
   MessageSquare,
   Package,
   Plus,
@@ -30,6 +32,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { useAuth } from '../contexts/AuthContext';
@@ -39,25 +42,31 @@ import {
   createParcel,
   createUserProfileAdmin,
   deleteAgency,
+  deleteCheckpoint,
   deleteCustomer,
   deleteTariff,
   deleteUserProfileAdmin,
   deleteVehicle,
   fetchActivityLogs,
   fetchAgencies,
+  fetchCheckpoints,
   fetchCustomers,
   fetchDisputes,
+  fetchEntityPhotos,
   fetchParcelEvents,
   fetchParcels,
   fetchPortalAccessList,
   fetchTariffs,
   fetchUsers,
   fetchVehicles,
+  purgeAllOperationalData,
   saveAgency,
+  saveCheckpoint,
   saveCustomer,
   savePortalAccess,
   saveTariff,
   saveVehicle,
+  syncEntityPhotos,
   updateDisputeStatus,
   updateParcelCheckpoint,
   updateParcelDetailsAdmin,
@@ -66,8 +75,10 @@ import {
 import {
   ActivityLog,
   Agency,
+  Checkpoint,
   Customer,
   Dispute,
+  EntityPhoto,
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -76,6 +87,7 @@ import {
   ParcelStatus,
   PaymentMethod,
   PaymentStatus,
+  PhotoEntityCollection,
   PortalAccess,
   ROLE_LABELS,
   TRANSPORT_MODE_LABELS,
@@ -90,7 +102,6 @@ import {
   hasPermission,
   isAdminRole,
 } from '../types/logistics';
-import { compressImageFile } from '../utils/imageCompress';
 import { downloadAdminReportPdf } from '../utils/pdfExport';
 
 type AdminSection =
@@ -120,6 +131,7 @@ export function AdminDashboardView() {
 
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [agencies, setAgencies] = useState<Agency[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [tariffs, setTariffs] = useState<Tariff[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -129,6 +141,17 @@ export function AdminDashboardView() {
   const [portalAccessList, setPortalAccessList] = useState<PortalAccess[]>([]);
   const [copiedPortalId, setCopiedPortalId] = useState<string | null>(null);
 
+  // Full database purge confirmation
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [purgingData, setPurgingData] = useState(false);
+
+  // Multi-photo uploader shared modal state
+  const [modalExistingPhotos, setModalExistingPhotos] = useState<EntityPhoto[]>([]);
+  const [modalPendingPhotos, setModalPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [modalRemovedPhotoIds, setModalRemovedPhotoIds] = useState<string[]>([]);
+  const [loadingModalPhotos, setLoadingModalPhotos] = useState(false);
+  const [savingWithPhotos, setSavingWithPhotos] = useState(false);
+
   // Parcel filters & drawer
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -136,15 +159,18 @@ export function AdminDashboardView() {
   const [showArchived, setShowArchived] = useState(false);
   const [selectedParcel, setSelectedParcel] = useState<Parcel | null>(null);
   const [selectedEvents, setSelectedEvents] = useState<ParcelEvent[]>([]);
+  const [selectedParcelPhotos, setSelectedParcelPhotos] = useState<EntityPhoto[]>([]);
   const [labelParcel, setLabelParcel] = useState<Parcel | null>(null);
   const [printMovementsParcel, setPrintMovementsParcel] = useState<{
     parcel: Parcel;
     events: ParcelEvent[];
   } | null>(null);
 
-  // Manual status override
+  // Manual status / checkpoint override
   const [overrideStatus, setOverrideStatus] = useState<ParcelStatus>('en_transit');
-  const [overrideAgencyId, setOverrideAgencyId] = useState('toamasina');
+  const [overrideAgencyId, setOverrideAgencyId] = useState('');
+  const [overrideCheckpointMode, setOverrideCheckpointMode] = useState<string>('__agency__');
+  const [overrideCustomCheckpoint, setOverrideCustomCheckpoint] = useState('');
   const [overrideJustification, setOverrideJustification] = useState('');
   const [notifResult, setNotifResult] = useState<{ preview: string; waLink?: string } | null>(null);
   const [mmResult, setMmResult] = useState<string | null>(null);
@@ -173,8 +199,9 @@ export function AdminDashboardView() {
   const [cComments, setCComments] = useState('');
   const [cPhoto, setCPhoto] = useState('');
 
-  // Quick add Agency / Vehicle
+  // Quick add / edit Vehicle
   const [showVehicleModal, setShowVehicleModal] = useState(false);
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
   const [newVehiclePlate, setNewVehiclePlate] = useState('');
   const [newVehicleModel, setNewVehicleModel] = useState('');
   const [newVehicleType, setNewVehicleType] = useState<Vehicle['type']>('fourgon');
@@ -183,6 +210,17 @@ export function AdminDashboardView() {
   const [newVehiclePhone, setNewVehiclePhone] = useState('');
   const [newVehicleGps, setNewVehicleGps] = useState('');
   const [confirmDeleteVehicleId, setConfirmDeleteVehicleId] = useState<string | null>(null);
+
+  // Checkpoints CRUD state
+  const [showCheckpointModal, setShowCheckpointModal] = useState(false);
+  const [editingCheckpoint, setEditingCheckpoint] = useState<Checkpoint | null>(null);
+  const [cpName, setCpName] = useState('');
+  const [cpCity, setCpCity] = useState('');
+  const [cpSubtitle, setCpSubtitle] = useState('');
+  const [cpOrder, setCpOrder] = useState(1);
+  const [cpAgencyId, setCpAgencyId] = useState('');
+  const [cpActive, setCpActive] = useState(true);
+  const [confirmDeleteCheckpointId, setConfirmDeleteCheckpointId] = useState<string | null>(null);
 
   // Agencies CRUD state
   const [agencySearch, setAgencySearch] = useState('');
@@ -264,13 +302,36 @@ export function AdminDashboardView() {
     pushNotification(msg, tone);
   };
 
+  const resetModalPhotos = () => {
+    setModalExistingPhotos([]);
+    setModalPendingPhotos([]);
+    setModalRemovedPhotoIds([]);
+    setLoadingModalPhotos(false);
+  };
+
+  const loadModalPhotos = (col: PhotoEntityCollection, entityId: string) => {
+    resetModalPhotos();
+    setLoadingModalPhotos(true);
+    void fetchEntityPhotos(col, entityId)
+      .then((list) => setModalExistingPhotos(list))
+      .catch(() => setModalExistingPhotos([]))
+      .finally(() => setLoadingModalPhotos(false));
+  };
+
+  const syncModalPhotosIfNeeded = async (col: PhotoEntityCollection, entityId: string) => {
+    if (!firebaseUser) return;
+    if (modalPendingPhotos.length === 0 && modalRemovedPhotoIds.length === 0) return;
+    await syncEntityPhotos(col, entityId, firebaseUser.uid, modalPendingPhotos, modalRemovedPhotoIds);
+  };
+
   const loadAllData = async () => {
     if (!firebaseUser || !canAccessAdmin) return;
     setLoading(true);
     try {
-      const [px, ag, tf, vh, cu, us, dp, lg, pa] = await Promise.all([
+      const [px, ag, cp, tf, vh, cu, us, dp, lg, pa] = await Promise.all([
         fetchParcels(effectiveRole, firebaseUser.uid),
         fetchAgencies(),
+        fetchCheckpoints().catch(() => []),
         fetchTariffs(),
         fetchVehicles(),
         fetchCustomers(),
@@ -281,6 +342,7 @@ export function AdminDashboardView() {
       ]);
       setParcels(px);
       setAgencies(ag);
+      setCheckpoints(cp);
       setTariffs(tf);
       setTariffDrafts(Object.fromEntries(tf.map((t) => [t.id, { ...t }])));
       setVehicles(vh);
@@ -317,12 +379,19 @@ export function AdminDashboardView() {
   const openParcelDetail = async (parcel: Parcel) => {
     setSelectedParcel(parcel);
     setOverrideStatus(parcel.status);
-    setOverrideAgencyId(parcel.currentAgencyId || parcel.originAgencyId);
+    setOverrideAgencyId(parcel.currentAgencyId || parcel.originAgencyId || agencies[0]?.id || '');
+    setOverrideCheckpointMode('__agency__');
+    setOverrideCustomCheckpoint('');
     setOverrideJustification('');
     setNotifResult(null);
     setMmResult(null);
-    const evts = await fetchParcelEvents(parcel.trackingCode);
+    setSelectedParcelPhotos([]);
+    const [evts, photos] = await Promise.all([
+      fetchParcelEvents(parcel.trackingCode),
+      fetchEntityPhotos('parcels', parcel.trackingCode).catch(() => []),
+    ]);
     setSelectedEvents(evts);
+    setSelectedParcelPhotos(photos);
   };
 
   // KPIs
@@ -429,6 +498,7 @@ export function AdminDashboardView() {
     setCVehicleId('');
     setCComments('');
     setCPhoto('');
+    resetModalPhotos();
     setShowCreateModal(true);
   };
 
@@ -454,6 +524,7 @@ export function AdminDashboardView() {
     setCVehicleId(parcel.assignedVehicleId || '');
     setCComments(parcel.internalComments || '');
     setCPhoto(parcel.parcelPhotoDataUrl || '');
+    loadModalPhotos('parcels', parcel.trackingCode);
     setShowCreateModal(true);
   };
 
@@ -468,74 +539,101 @@ export function AdminDashboardView() {
       return;
     }
 
-    const payload = {
-      originAgency: origin,
-      destinationAgency: dest,
-      senderName: cSender,
-      senderPhone: cSenderPhone,
-      recipientName: cRecipient,
-      recipientPhone: cRecipientPhone,
-      deliveryAddress: cAddress || `Retrait agence ${dest.city}`,
-      pickupPoint: cPickup || dest.name,
-      contentDescription: cContent,
-      parcelCount: cCount,
-      weightKg: cWeight,
-      dimensions: cDims,
-      declaredValueMGA: cDeclared,
-      fragile: cFragile,
-      transportMode: cMode,
-      priceMGA: computedCreatePrice,
-      paymentMethod: cPayMethod,
-      paymentStatus: cPayStatus,
-      assignedVehicleId: veh?.id,
-      assignedVehiclePlate: veh?.plateNumber,
-      parcelPhotoDataUrl: cPhoto,
-      internalComments: cComments,
-    };
+    setSavingWithPhotos(true);
+    try {
+      const payload = {
+        originAgency: origin,
+        destinationAgency: dest,
+        senderName: cSender,
+        senderPhone: cSenderPhone,
+        recipientName: cRecipient,
+        recipientPhone: cRecipientPhone,
+        deliveryAddress: cAddress || `Retrait agence ${dest.city}`,
+        pickupPoint: cPickup || dest.name,
+        contentDescription: cContent,
+        parcelCount: cCount,
+        weightKg: cWeight,
+        dimensions: cDims,
+        declaredValueMGA: cDeclared,
+        fragile: cFragile,
+        transportMode: cMode,
+        priceMGA: computedCreatePrice,
+        paymentMethod: cPayMethod,
+        paymentStatus: cPayStatus,
+        assignedVehicleId: veh?.id,
+        assignedVehiclePlate: veh?.plateNumber,
+        parcelPhotoDataUrl: cPhoto || modalPendingPhotos[0]?.dataUrl || '',
+        internalComments: cComments,
+        photoCount: editingParcel
+          ? undefined
+          : modalPendingPhotos.length,
+      };
 
-    const actor = {
-      uid: firebaseUser.uid,
-      displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
-      role: effectiveRole,
-    };
+      const actor = {
+        uid: firebaseUser.uid,
+        displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
+        role: effectiveRole,
+      };
 
-    if (editingParcel) {
-      await updateParcelDetailsAdmin(editingParcel, payload, actor);
-      setShowCreateModal(false);
-      setEditingParcel(null);
-      await loadAllData();
-      if (selectedParcel?.trackingCode === editingParcel.trackingCode) {
-        const refreshed = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
-          (p) => p.trackingCode === editingParcel.trackingCode
-        );
-        if (refreshed) await openParcelDetail(refreshed);
+      if (editingParcel) {
+        await updateParcelDetailsAdmin(editingParcel, payload, actor);
+        await syncModalPhotosIfNeeded('parcels', editingParcel.trackingCode);
+        setShowCreateModal(false);
+        setEditingParcel(null);
+        resetModalPhotos();
+        await loadAllData();
+        if (selectedParcel?.trackingCode === editingParcel.trackingCode) {
+          const refreshed = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
+            (p) => p.trackingCode === editingParcel.trackingCode
+          );
+          if (refreshed) await openParcelDetail(refreshed);
+        }
+        notify(`Colis ${editingParcel.trackingCode} mis à jour.`);
+      } else {
+        const created = await createParcel(payload, actor);
+        await syncModalPhotosIfNeeded('parcels', created.trackingCode);
+        setShowCreateModal(false);
+        setCSender('');
+        setCSenderPhone('');
+        setCRecipient('');
+        setCRecipientPhone('');
+        setCContent('');
+        setCPhoto('');
+        resetModalPhotos();
+        setLabelParcel(created);
+        await loadAllData();
+        notify(`Colis ${created.trackingCode} créé.`);
       }
-      notify(`Colis ${editingParcel.trackingCode} mis à jour.`);
-    } else {
-      const created = await createParcel(payload, actor);
-      setShowCreateModal(false);
-      setCSender('');
-      setCSenderPhone('');
-      setCRecipient('');
-      setCRecipientPhone('');
-      setCContent('');
-      setCPhoto('');
-      setLabelParcel(created);
-      await loadAllData();
-      notify(`Colis ${created.trackingCode} créé.`);
+    } finally {
+      setSavingWithPhotos(false);
     }
   };
 
   const handleManualOverride = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !selectedParcel || !overrideJustification.trim()) return;
-    const ag = agencies.find((a) => a.id === overrideAgencyId) || agencies[0];
-    if (!ag) return;
+    const selectedCp =
+      overrideCheckpointMode !== '__agency__' && overrideCheckpointMode !== '__custom__'
+        ? checkpoints.find((c) => c.id === overrideCheckpointMode)
+        : undefined;
+    const ag =
+      agencies.find((a) => a.id === (selectedCp?.agencyId || overrideAgencyId)) ||
+      agencies[0];
+
+    let checkpointLabel = ag?.name || selectedParcel.currentAgencyName || 'Point de contrôle';
+    let checkpointCity = ag?.city || 'Madagascar';
+    if (overrideCheckpointMode === '__custom__' && overrideCustomCheckpoint.trim()) {
+      checkpointLabel = overrideCustomCheckpoint.trim();
+      checkpointCity = overrideCustomCheckpoint.trim();
+    } else if (selectedCp) {
+      checkpointLabel = selectedCp.name;
+      checkpointCity = selectedCp.city;
+    }
 
     await updateParcelCheckpoint(
       selectedParcel,
       overrideStatus,
-      { id: ag.id, name: ag.name, city: ag.city },
+      { id: ag?.id || selectedCp?.id || 'controle', name: checkpointLabel, city: checkpointCity },
       {
         uid: firebaseUser.uid,
         displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
@@ -544,10 +642,10 @@ export function AdminDashboardView() {
       {
         scanMethod: 'admin_override',
         justification: overrideJustification.trim(),
-        note: `Correction manuelle admin : ${overrideJustification.trim()}`,
+        note: `Point de contrôle : ${checkpointLabel} — ${overrideJustification.trim()}`,
       }
     );
-    notify(`Statut mis à jour avec justification.`);
+    notify(`Point de contrôle « ${checkpointLabel} » enregistré.`);
     await loadAllData();
     const updated = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
       (p) => p.trackingCode === selectedParcel.trackingCode
@@ -691,6 +789,7 @@ export function AdminDashboardView() {
     setAgencyActive(true);
     setAgencyBlocked(false);
     setAgencyBlockReason('');
+    resetModalPhotos();
     setShowAgencyModal(true);
   };
 
@@ -708,6 +807,7 @@ export function AdminDashboardView() {
     setAgencyActive(Boolean(ag.isActive));
     setAgencyBlocked(Boolean(ag.isBlocked));
     setAgencyBlockReason(ag.blockReason || '');
+    loadModalPhotos('agencies', ag.id);
     setShowAgencyModal(true);
   };
 
@@ -720,6 +820,7 @@ export function AdminDashboardView() {
     setCustNotes('');
     setCustBlocked(false);
     setCustBlockReason('');
+    resetModalPhotos();
     setShowCustomerModal(true);
   };
 
@@ -732,6 +833,7 @@ export function AdminDashboardView() {
     setCustNotes(c.notes || '');
     setCustBlocked(Boolean(c.isBlocked));
     setCustBlockReason(c.blockReason || '');
+    loadModalPhotos('customers', c.id);
     setShowCustomerModal(true);
   };
 
@@ -748,6 +850,7 @@ export function AdminDashboardView() {
     setAgJobTitle('');
     setAgAddress('');
     setAgNotes('');
+    resetModalPhotos();
     setShowAgentModal(true);
   };
 
@@ -764,7 +867,56 @@ export function AdminDashboardView() {
     setAgJobTitle(u.jobTitle || '');
     setAgAddress(u.address || '');
     setAgNotes(u.notes || '');
+    loadModalPhotos('users', u.uid);
     setShowAgentModal(true);
+  };
+
+  const openAddVehicleModal = () => {
+    setEditingVehicle(null);
+    setNewVehiclePlate('');
+    setNewVehicleModel('');
+    setNewVehicleType('fourgon');
+    setNewVehicleCap(2500);
+    setNewVehicleDriver('');
+    setNewVehiclePhone('');
+    setNewVehicleGps('');
+    resetModalPhotos();
+    setShowVehicleModal(true);
+  };
+
+  const openEditVehicleModal = (v: Vehicle) => {
+    setEditingVehicle(v);
+    setNewVehiclePlate(v.plateNumber);
+    setNewVehicleModel(v.model || '');
+    setNewVehicleType(v.type);
+    setNewVehicleCap(v.capacityKg);
+    setNewVehicleDriver(v.driverName || '');
+    setNewVehiclePhone(v.driverPhone || '');
+    setNewVehicleGps(v.gpsDeviceId || '');
+    loadModalPhotos('vehicles', v.id);
+    setShowVehicleModal(true);
+  };
+
+  const openAddCheckpointModal = () => {
+    setEditingCheckpoint(null);
+    setCpName('');
+    setCpCity('');
+    setCpSubtitle('');
+    setCpOrder(Math.min(50, checkpoints.length + 1));
+    setCpAgencyId(agencies[0]?.id || '');
+    setCpActive(true);
+    setShowCheckpointModal(true);
+  };
+
+  const openEditCheckpointModal = (cp: Checkpoint) => {
+    setEditingCheckpoint(cp);
+    setCpName(cp.name);
+    setCpCity(cp.city);
+    setCpSubtitle(cp.subtitle || '');
+    setCpOrder(cp.order || 1);
+    setCpAgencyId(cp.agencyId || '');
+    setCpActive(cp.isActive !== false);
+    setShowCheckpointModal(true);
   };
 
   const openAddTariffModal = () => {
@@ -864,14 +1016,26 @@ export function AdminDashboardView() {
                 <h1 className="text-2xl font-bold text-slate-900">Tableau de bord logistique</h1>
                 <p className="text-sm text-slate-600">Axe Antananarivo → Toamasina → Mananara Nord</p>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadAllData()}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-xl hover:bg-slate-50 min-h-[40px]"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                Actualiser
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {effectiveRole === 'super_admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPurgeConfirm(true)}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl min-h-[40px]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Vider les données
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadAllData()}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-xl hover:bg-slate-50 min-h-[40px]"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  Actualiser
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -1010,7 +1174,15 @@ export function AdminDashboardView() {
                     return (
                       <tr key={p.trackingCode} className="hover:bg-slate-50">
                         <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                          {p.trackingCode}
+                          <div className="flex items-center gap-1.5">
+                            <span>{p.trackingCode}</span>
+                            {(p.photoCount || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                <Camera className="w-3 h-3" />
+                                {p.photoCount}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-700">
                           {p.originAgencyName} → {p.destinationAgencyName}
@@ -1276,6 +1448,12 @@ export function AdminDashboardView() {
                             {u.jobTitle && (
                               <span className="text-xs text-slate-600">· {u.jobTitle}</span>
                             )}
+                            {(u.photoCount || 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded">
+                                <Camera className="w-3 h-3" />
+                                {u.photoCount}
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
                             <span>{u.email}</span>
@@ -1521,8 +1699,14 @@ export function AdminDashboardView() {
                       <div className="text-xs text-slate-500 tabular-nums">
                         Horaires : {ag.openingHours || '07h00 – 17h30'} ({ag.openDays || 'Lun – Sam'}) · Tél : {ag.phone || '—'}
                       </div>
-                      <div className="text-xs text-slate-500">
-                        Responsable : <span className="font-medium text-slate-700">{ag.managerName || 'À attribuer'}</span>
+                      <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                        <span>Responsable : <span className="font-medium text-slate-700">{ag.managerName || 'À attribuer'}</span></span>
+                        {(ag.photoCount || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded">
+                            <Camera className="w-3 h-3" />
+                            {ag.photoCount} photo(s)
+                          </span>
+                        )}
                       </div>
                       {ag.isBlocked && ag.blockReason && (
                         <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
@@ -1626,6 +1810,107 @@ export function AdminDashboardView() {
                 ))}
             </div>
             )}
+
+            {/* Points de contrôle du suivi client */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-700" />
+                    Points de contrôle du suivi client ({checkpoints.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ces points s&apos;affichent dynamiquement sur la carte de suivi côté client et peuvent être sélectionnés lors du pointage d&apos;un colis.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openAddCheckpointModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl min-h-[40px] self-start sm:self-auto"
+                >
+                  <Plus className="w-4 h-4" />
+                  Ajouter un point de contrôle
+                </button>
+              </div>
+
+              {checkpoints.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3">
+                  Aucun point de contrôle personnalisé configuré (par défaut, le suivi client affiche les agences actives).
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {checkpoints.map((cp) => (
+                    <div key={cp.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold px-2 py-0.5 bg-slate-100 text-slate-800 rounded">
+                            #{cp.order}
+                          </span>
+                          <span className="font-semibold text-sm text-slate-900">{cp.name}</span>
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                              cp.isActive !== false ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {cp.isActive !== false ? 'Actif' : 'Masqué'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Ville : {cp.city}
+                          {cp.subtitle ? ` · ${cp.subtitle}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditCheckpointModal(cp)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[34px]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Modifier
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void saveCheckpoint({ ...cp, isActive: !(cp.isActive !== false) }, false).then(() => {
+                              notify(`Point de contrôle ${cp.name} ${cp.isActive !== false ? 'masqué' : 'activé'}.`);
+                              void loadAllData();
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg min-h-[34px]"
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          {cp.isActive !== false ? 'Masquer' : 'Activer'}
+                        </button>
+                        {confirmDeleteCheckpointId === cp.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteCheckpoint(cp.id).then(() => {
+                                setConfirmDeleteCheckpointId(null);
+                                notify(`Point de contrôle ${cp.name} supprimé.`);
+                                void loadAllData();
+                              });
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg min-h-[34px]"
+                          >
+                            Confirmer ?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCheckpointId(cp.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[34px]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1639,7 +1924,7 @@ export function AdminDashboardView() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowVehicleModal(true)}
+                onClick={openAddVehicleModal}
                 className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px]"
               >
                 <Plus className="w-4 h-4" />
@@ -1692,13 +1977,29 @@ export function AdminDashboardView() {
                       <div className="text-xs text-slate-600">
                         Chauffeur : {v.driverName || '—'} ({v.driverPhone || '—'})
                       </div>
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        Colis chargés : <span className="font-bold text-slate-900">{loadedParcels.length}</span>
-                        {v.gpsDeviceId ? ` · Boîtier GPS prêt : ${v.gpsDeviceId}` : ' · GPS V2 prêt'}
+                      <div className="text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-2">
+                        <span>
+                          Colis chargés : <span className="font-bold text-slate-900">{loadedParcels.length}</span>
+                          {v.gpsDeviceId ? ` · Boîtier GPS prêt : ${v.gpsDeviceId}` : ' · GPS V2 prêt'}
+                        </span>
+                        {(v.photoCount || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded">
+                            <Camera className="w-3 h-3" />
+                            {v.photoCount} photo(s)
+                          </span>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openEditVehicleModal(v)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg min-h-[34px]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Modifier
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1807,6 +2108,12 @@ export function AdminDashboardView() {
                           >
                             {c.isBlocked ? 'Bloqué' : 'Actif'}
                           </span>
+                          {(c.photoCount || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded">
+                              <Camera className="w-3 h-3" />
+                              {c.photoCount}
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                           <span className="font-mono">{c.phone}</span>
@@ -2447,36 +2754,89 @@ export function AdminDashboardView() {
               </div>
             )}
 
-            {/* Manual Override Form with Mandatory Justification */}
+            {/* Attached parcel photos gallery */}
+            {selectedParcelPhotos.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Camera className="w-3.5 h-3.5 text-emerald-700" />
+                  Photos jointes au colis ({selectedParcelPhotos.length})
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {selectedParcelPhotos.map((ph) => (
+                    <img
+                      key={ph.id}
+                      src={ph.dataUrl}
+                      alt={ph.fileName || 'Photo colis'}
+                      className="rounded-xl border border-slate-200 aspect-square object-cover bg-slate-50"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Manual Override Form with Mandatory Justification & Checkpoint Selection */}
             {hasPermission(effectiveRole, 'override_status') && (
               <form onSubmit={handleManualOverride} className="border border-slate-200 rounded-xl p-4 space-y-3">
-                <div className="text-xs font-bold text-slate-900">Modification manuelle du statut (justification obligatoire)</div>
+                <div className="text-xs font-bold text-slate-900">
+                  Nouveau point de contrôle / correction manuelle du statut
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <select
-                    value={overrideStatus}
-                    onChange={(e) => setOverrideStatus(e.target.value as ParcelStatus)}
-                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                  >
-                    {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
-                      <option key={k} value={k}>{m.label}</option>
-                    ))}
-                  </select>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Nouveau statut</label>
+                    <select
+                      value={overrideStatus}
+                      onChange={(e) => setOverrideStatus(e.target.value as ParcelStatus)}
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    >
+                      {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
+                        <option key={k} value={k}>{m.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Point de contrôle</label>
+                    <select
+                      value={overrideCheckpointMode}
+                      onChange={(e) => setOverrideCheckpointMode(e.target.value)}
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    >
+                      <option value="__agency__">Choisir une agence</option>
+                      {checkpoints.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          Point #{cp.order} : {cp.name} ({cp.city})
+                        </option>
+                      ))}
+                      <option value="__custom__">+ Saisir un point de contrôle libre</option>
+                    </select>
+                  </div>
+                </div>
+                {overrideCheckpointMode === '__agency__' && (
                   <select
                     value={overrideAgencyId}
                     onChange={(e) => setOverrideAgencyId(e.target.value)}
-                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                   >
                     {agencies.map((a) => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
                   </select>
-                </div>
+                )}
+                {overrideCheckpointMode === '__custom__' && (
+                  <input
+                    required
+                    minLength={2}
+                    value={overrideCustomCheckpoint}
+                    onChange={(e) => setOverrideCustomCheckpoint(e.target.value)}
+                    placeholder="Ex. Soanierana-Ivongo — Embarcadère"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                )}
                 <input
                   required
                   minLength={5}
                   value={overrideJustification}
                   onChange={(e) => setOverrideJustification(e.target.value)}
-                  placeholder="Justification obligatoire de la correction..."
+                  placeholder="Justification obligatoire de l'étape / correction..."
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2682,16 +3042,22 @@ export function AdminDashboardView() {
                 <input type="checkbox" checked={cFragile} onChange={(e) => setCFragile(e.target.checked)} className="accent-emerald-700 w-4 h-4" />
                 Colis fragile
               </label>
-              <div className="sm:col-span-3">
-                <label className="text-xs text-slate-600 block mb-1">Photo du colis (optionnel)</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setCPhoto(await compressImageFile(f));
-                  }}
-                  className="text-xs"
+              <div className="sm:col-span-3 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos du colis (illimité, facultatif)"
+                  existingPhotos={modalExistingPhotos}
+                  pendingPhotos={modalPendingPhotos}
+                  removedExistingIds={modalRemovedPhotoIds}
+                  loading={loadingModalPhotos}
+                  onAddPending={(items) => setModalPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setModalPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={(photoId) =>
+                    setModalRemovedPhotoIds((prev) =>
+                      prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
+                    )
+                  }
                 />
               </div>
             </div>
@@ -2711,8 +3077,16 @@ export function AdminDashboardView() {
                 >
                   Annuler
                 </button>
-                <button type="submit" className="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[42px]">
-                  {editingParcel ? 'Enregistrer les modifications' : 'Créer & générer QR + Code-barres'}
+                <button
+                  type="submit"
+                  disabled={savingWithPhotos}
+                  className="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl min-h-[42px]"
+                >
+                  {savingWithPhotos
+                    ? 'Enregistrement...'
+                    : editingParcel
+                    ? 'Enregistrer les modifications'
+                    : 'Créer & générer QR + Code-barres'}
                 </button>
               </div>
             </div>
@@ -2720,47 +3094,61 @@ export function AdminDashboardView() {
         </div>
       )}
 
-      {/* Register Vehicle Pop-up Modal */}
+      {/* Add / Edit Vehicle Pop-up Modal */}
       {showVehicleModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const id = `VEH-${Date.now().toString(36).toUpperCase()}`;
-              void saveVehicle(
-                {
-                  id,
-                  plateNumber: newVehiclePlate.toUpperCase(),
-                  model: newVehicleModel,
-                  type: newVehicleType,
-                  capacityKg: newVehicleCap,
-                  driverName: newVehicleDriver,
-                  driverPhone: newVehiclePhone,
-                  currentAgencyId: 'antananarivo',
-                  nextAgencyId: 'toamasina',
-                  status: 'at_agency',
-                  gpsDeviceId: newVehicleGps,
-                  isActive: true,
-                },
-                true
-              ).then(() => {
+              setSavingWithPhotos(true);
+              try {
+                const targetId = editingVehicle
+                  ? editingVehicle.id
+                  : `VEH-${Date.now().toString(36).toUpperCase()}`;
+                await saveVehicle(
+                  {
+                    id: targetId,
+                    plateNumber: newVehiclePlate.toUpperCase(),
+                    model: newVehicleModel,
+                    type: newVehicleType,
+                    capacityKg: newVehicleCap,
+                    driverName: newVehicleDriver,
+                    driverPhone: newVehiclePhone,
+                    currentAgencyId: editingVehicle?.currentAgencyId || agencies[0]?.id || 'antananarivo',
+                    nextAgencyId: editingVehicle?.nextAgencyId || agencies[agencies.length - 1]?.id || 'toamasina',
+                    status: editingVehicle?.status || 'at_agency',
+                    gpsDeviceId: newVehicleGps,
+                    isActive: editingVehicle ? editingVehicle.isActive !== false : true,
+                  },
+                  !editingVehicle
+                );
+                await syncModalPhotosIfNeeded('vehicles', targetId);
                 setNewVehiclePlate('');
                 setNewVehicleModel('');
                 setNewVehicleDriver('');
                 setNewVehiclePhone('');
                 setNewVehicleGps('');
+                setEditingVehicle(null);
+                resetModalPhotos();
                 setShowVehicleModal(false);
-                notify('Véhicule enregistré.');
-                void loadAllData();
-              });
+                notify(editingVehicle ? 'Véhicule mis à jour.' : 'Véhicule enregistré.');
+                await loadAllData();
+              } finally {
+                setSavingWithPhotos(false);
+              }
             }}
             className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
-              <h3 className="text-base font-bold text-slate-900">Enregistrer un véhicule</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                {editingVehicle ? `Modifier véhicule : ${editingVehicle.plateNumber}` : 'Enregistrer un véhicule'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowVehicleModal(false)}
+                onClick={() => {
+                  setShowVehicleModal(false);
+                  setEditingVehicle(null);
+                }}
                 className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
                 aria-label="Fermer"
               >
@@ -2802,18 +3190,47 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">ID boîtier GPS (optionnel)</label>
                 <input value={newVehicleGps} onChange={(e) => setNewVehicleGps(e.target.value)} placeholder="GPS-TC-..." className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos du véhicule (illimité, facultatif)"
+                  existingPhotos={modalExistingPhotos}
+                  pendingPhotos={modalPendingPhotos}
+                  removedExistingIds={modalRemovedPhotoIds}
+                  loading={loadingModalPhotos}
+                  onAddPending={(items) => setModalPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setModalPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={(photoId) =>
+                    setModalRemovedPhotoIds((prev) =>
+                      prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
+                    )
+                  }
+                />
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowVehicleModal(false)}
+                onClick={() => {
+                  setShowVehicleModal(false);
+                  setEditingVehicle(null);
+                }}
                 className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
               >
                 Annuler
               </button>
-              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
-                Ajouter le véhicule
+              <button
+                type="submit"
+                disabled={savingWithPhotos}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {savingWithPhotos
+                  ? 'Enregistrement...'
+                  : editingVehicle
+                  ? 'Valider les modifications'
+                  : 'Ajouter le véhicule'}
               </button>
             </div>
           </form>
@@ -2964,30 +3381,36 @@ export function AdminDashboardView() {
       {showCustomerModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const id = editingCustomer
-                ? editingCustomer.id
-                : `CLI-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
-              void saveCustomer(
-                {
-                  id,
-                  fullName: custName.trim(),
-                  phone: custPhone.trim(),
-                  email: custEmail.trim(),
-                  address: custAddress.trim(),
-                  notes: custNotes.trim(),
-                  totalParcels: editingCustomer?.totalParcels ?? 0,
-                  isBlocked: custBlocked,
-                  blockReason: custBlocked ? custBlockReason.trim() : '',
-                },
-                !editingCustomer
-              ).then(() => {
+              setSavingWithPhotos(true);
+              try {
+                const id = editingCustomer
+                  ? editingCustomer.id
+                  : `CLI-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+                await saveCustomer(
+                  {
+                    id,
+                    fullName: custName.trim(),
+                    phone: custPhone.trim(),
+                    email: custEmail.trim(),
+                    address: custAddress.trim(),
+                    notes: custNotes.trim(),
+                    totalParcels: editingCustomer?.totalParcels ?? 0,
+                    isBlocked: custBlocked,
+                    blockReason: custBlocked ? custBlockReason.trim() : '',
+                  },
+                  !editingCustomer
+                );
+                await syncModalPhotosIfNeeded('customers', id);
                 setShowCustomerModal(false);
                 setEditingCustomer(null);
+                resetModalPhotos();
                 notify(editingCustomer ? 'Fiche client mise à jour.' : 'Nouveau client ajouté.');
-                void loadAllData();
-              });
+                await loadAllData();
+              } finally {
+                setSavingWithPhotos(false);
+              }
             }}
             className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
           >
@@ -3039,6 +3462,24 @@ export function AdminDashboardView() {
                   <input value={custBlockReason} onChange={(e) => setCustBlockReason(e.target.value)} placeholder="Ex. Impayé récurrent..." className="w-full px-3 py-2 border border-rose-300 rounded-xl min-h-[40px]" />
                 </div>
               )}
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos du client / pièces (illimité, facultatif)"
+                  existingPhotos={modalExistingPhotos}
+                  pendingPhotos={modalPendingPhotos}
+                  removedExistingIds={modalRemovedPhotoIds}
+                  loading={loadingModalPhotos}
+                  onAddPending={(items) => setModalPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setModalPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={(photoId) =>
+                    setModalRemovedPhotoIds((prev) =>
+                      prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
+                    )
+                  }
+                />
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
@@ -3052,8 +3493,12 @@ export function AdminDashboardView() {
               >
                 Annuler
               </button>
-              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
-                {editingCustomer ? 'Enregistrer' : 'Ajouter le client'}
+              <button
+                type="submit"
+                disabled={savingWithPhotos}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {savingWithPhotos ? 'Enregistrement...' : editingCustomer ? 'Enregistrer' : 'Ajouter le client'}
               </button>
             </div>
           </form>
@@ -3064,48 +3509,55 @@ export function AdminDashboardView() {
       {showAgentModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const agObj = agencies.find((a) => a.id === agAgencyId);
-              if (editingAgent) {
-                void updateUserProfileAdmin(editingAgent.uid, {
-                  displayName: agDisplayName.trim(),
-                  email: agEmail.trim(),
-                  phone: agPhone.trim(),
-                  role: agRole,
-                  agencyId: agObj?.id || '',
-                  agencyName: agObj?.name || '',
-                  status: agStatus,
-                  pinCode: agPinCode.trim(),
-                  badgeNumber: agBadgeNumber.trim(),
-                  jobTitle: agJobTitle.trim(),
-                  address: agAddress.trim(),
-                  notes: agNotes.trim(),
-                }).then(() => {
+              setSavingWithPhotos(true);
+              try {
+                const agObj = agencies.find((a) => a.id === agAgencyId);
+                if (editingAgent) {
+                  await updateUserProfileAdmin(editingAgent.uid, {
+                    displayName: agDisplayName.trim(),
+                    email: agEmail.trim(),
+                    phone: agPhone.trim(),
+                    role: agRole,
+                    agencyId: agObj?.id || '',
+                    agencyName: agObj?.name || '',
+                    status: agStatus,
+                    pinCode: agPinCode.trim(),
+                    badgeNumber: agBadgeNumber.trim(),
+                    jobTitle: agJobTitle.trim(),
+                    address: agAddress.trim(),
+                    notes: agNotes.trim(),
+                  });
+                  await syncModalPhotosIfNeeded('users', editingAgent.uid);
                   setShowAgentModal(false);
                   setEditingAgent(null);
+                  resetModalPhotos();
                   notify(`Informations de ${agDisplayName} mises à jour.`);
-                  void loadAllData();
-                });
-              } else {
-                void createUserProfileAdmin({
-                  displayName: agDisplayName.trim(),
-                  email: agEmail.trim(),
-                  phone: agPhone.trim(),
-                  role: agRole,
-                  agencyId: agObj?.id || '',
-                  agencyName: agObj?.name || '',
-                  status: agStatus,
-                  pinCode: agPinCode.trim(),
-                  badgeNumber: agBadgeNumber.trim(),
-                  jobTitle: agJobTitle.trim(),
-                  address: agAddress.trim(),
-                  notes: agNotes.trim(),
-                }).then(() => {
+                  await loadAllData();
+                } else {
+                  const createdUid = await createUserProfileAdmin({
+                    displayName: agDisplayName.trim(),
+                    email: agEmail.trim(),
+                    phone: agPhone.trim(),
+                    role: agRole,
+                    agencyId: agObj?.id || '',
+                    agencyName: agObj?.name || '',
+                    status: agStatus,
+                    pinCode: agPinCode.trim(),
+                    badgeNumber: agBadgeNumber.trim(),
+                    jobTitle: agJobTitle.trim(),
+                    address: agAddress.trim(),
+                    notes: agNotes.trim(),
+                  });
+                  await syncModalPhotosIfNeeded('users', createdUid);
                   setShowAgentModal(false);
+                  resetModalPhotos();
                   notify(`Agent / membre ${agDisplayName} ajouté.`);
-                  void loadAllData();
-                });
+                  await loadAllData();
+                }
+              } finally {
+                setSavingWithPhotos(false);
               }
             }}
             className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
@@ -3185,6 +3637,24 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Notes RH / remarques supplémentaires</label>
                 <input value={agNotes} onChange={(e) => setAgNotes(e.target.value)} placeholder="Permis, horaires, affectation véhicule..." className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos du membre / agent (illimité, facultatif)"
+                  existingPhotos={modalExistingPhotos}
+                  pendingPhotos={modalPendingPhotos}
+                  removedExistingIds={modalRemovedPhotoIds}
+                  loading={loadingModalPhotos}
+                  onAddPending={(items) => setModalPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setModalPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={(photoId) =>
+                    setModalRemovedPhotoIds((prev) =>
+                      prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
+                    )
+                  }
+                />
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
@@ -3198,8 +3668,16 @@ export function AdminDashboardView() {
               >
                 Annuler
               </button>
-              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
-                {editingAgent ? 'Valider les modifications' : 'Créer le membre'}
+              <button
+                type="submit"
+                disabled={savingWithPhotos}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {savingWithPhotos
+                  ? 'Enregistrement...'
+                  : editingAgent
+                  ? 'Valider les modifications'
+                  : 'Créer le membre'}
               </button>
             </div>
           </form>
@@ -3210,43 +3688,49 @@ export function AdminDashboardView() {
       {showAgencyModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const baseSlug = agencyCity
-                .trim()
-                .toLowerCase()
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .replace(/[^a-z0-9]+/g, '_')
-                .replace(/^_+|_+$/g, '') || 'agence';
-              const newId = agencies.some((a) => a.id === baseSlug)
-                ? `${baseSlug}_${Date.now().toString(36)}`
-                : baseSlug;
-              const targetId = editingAgency ? editingAgency.id : newId;
+              setSavingWithPhotos(true);
+              try {
+                const baseSlug = agencyCity
+                  .trim()
+                  .toLowerCase()
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/[^a-z0-9]+/g, '_')
+                  .replace(/^_+|_+$/g, '') || 'agence';
+                const newId = agencies.some((a) => a.id === baseSlug)
+                  ? `${baseSlug}_${Date.now().toString(36)}`
+                  : baseSlug;
+                const targetId = editingAgency ? editingAgency.id : newId;
 
-              void saveAgency(
-                {
-                  id: targetId,
-                  code: agencyCode.trim().toUpperCase(),
-                  name: agencyName.trim(),
-                  city: agencyCity.trim(),
-                  corridorOrder: Math.min(20, Math.max(1, Math.round(Number(agencyOrder) || 1))),
-                  address: agencyAddress.trim(),
-                  phone: agencyPhone.trim(),
-                  openingHours: agencyHours.trim() || '07h00 – 17h30',
-                  openDays: agencyDays.trim() || 'Lun – Sam',
-                  managerName: agencyManagerName.trim(),
-                  isActive: agencyBlocked ? false : agencyActive,
-                  isBlocked: agencyBlocked,
-                  blockReason: agencyBlocked ? agencyBlockReason.trim() : '',
-                },
-                !editingAgency
-              ).then(() => {
+                await saveAgency(
+                  {
+                    id: targetId,
+                    code: agencyCode.trim().toUpperCase(),
+                    name: agencyName.trim(),
+                    city: agencyCity.trim(),
+                    corridorOrder: Math.min(20, Math.max(1, Math.round(Number(agencyOrder) || 1))),
+                    address: agencyAddress.trim(),
+                    phone: agencyPhone.trim(),
+                    openingHours: agencyHours.trim() || '07h00 – 17h30',
+                    openDays: agencyDays.trim() || 'Lun – Sam',
+                    managerName: agencyManagerName.trim(),
+                    isActive: agencyBlocked ? false : agencyActive,
+                    isBlocked: agencyBlocked,
+                    blockReason: agencyBlocked ? agencyBlockReason.trim() : '',
+                  },
+                  !editingAgency
+                );
+                await syncModalPhotosIfNeeded('agencies', targetId);
                 setShowAgencyModal(false);
                 setEditingAgency(null);
+                resetModalPhotos();
                 notify(editingAgency ? `Agence ${agencyCity} mise à jour.` : `Agence ${agencyCity} ajoutée.`);
-                void loadAllData();
-              });
+                await loadAllData();
+              } finally {
+                setSavingWithPhotos(false);
+              }
             }}
             className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
           >
@@ -3401,6 +3885,24 @@ export function AdminDashboardView() {
                   />
                 </div>
               )}
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos de l'agence (illimité, facultatif)"
+                  existingPhotos={modalExistingPhotos}
+                  pendingPhotos={modalPendingPhotos}
+                  removedExistingIds={modalRemovedPhotoIds}
+                  loading={loadingModalPhotos}
+                  onAddPending={(items) => setModalPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setModalPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={(photoId) =>
+                    setModalRemovedPhotoIds((prev) =>
+                      prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
+                    )
+                  }
+                />
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
@@ -3414,11 +3916,202 @@ export function AdminDashboardView() {
               >
                 Annuler
               </button>
-              <button type="submit" className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]">
-                {editingAgency ? 'Valider les modifications' : "Créer l'agence"}
+              <button
+                type="submit"
+                disabled={savingWithPhotos}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {savingWithPhotos
+                  ? 'Enregistrement...'
+                  : editingAgency
+                  ? 'Valider les modifications'
+                  : "Créer l'agence"}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Add / Edit Checkpoint Pop-up Modal */}
+      {showCheckpointModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const id = editingCheckpoint
+                ? editingCheckpoint.id
+                : `CP-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+              await saveCheckpoint(
+                {
+                  id,
+                  name: cpName.trim(),
+                  city: cpCity.trim(),
+                  subtitle: cpSubtitle.trim(),
+                  order: Math.min(50, Math.max(1, Math.round(Number(cpOrder) || 1))),
+                  ...(cpAgencyId ? { agencyId: cpAgencyId } : {}),
+                  isActive: cpActive,
+                },
+                !editingCheckpoint
+              );
+              setShowCheckpointModal(false);
+              setEditingCheckpoint(null);
+              notify(editingCheckpoint ? `Point « ${cpName} » mis à jour.` : `Point de contrôle « ${cpName} » ajouté.`);
+              await loadAllData();
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingCheckpoint ? `Modifier point : ${editingCheckpoint.name}` : 'Nouveau point de contrôle'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCheckpointModal(false);
+                  setEditingCheckpoint(null);
+                }}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom du point de contrôle</label>
+                <input
+                  required
+                  minLength={2}
+                  value={cpName}
+                  onChange={(e) => setCpName(e.target.value)}
+                  placeholder="Ex. Soanierana-Ivongo — Embarcadère"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ville / Localité</label>
+                <input
+                  required
+                  minLength={2}
+                  value={cpCity}
+                  onChange={(e) => setCpCity(e.target.value)}
+                  placeholder="Ex. Soanierana-Ivongo"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ordre d&apos;affichage (1 à 50)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  required
+                  value={cpOrder}
+                  onChange={(e) => setCpOrder(Number(e.target.value))}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Sous-titre / repère kilométrique (optionnel)</label>
+                <input
+                  value={cpSubtitle}
+                  onChange={(e) => setCpSubtitle(e.target.value)}
+                  placeholder="Ex. Hub Port, Départ Express, Contrôle Douane..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Agence associée (optionnel)</label>
+                <select
+                  value={cpAgencyId}
+                  onChange={(e) => setCpAgencyId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                >
+                  <option value="">Point de passage indépendant</option>
+                  {agencies.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700 pt-1">
+                <input
+                  type="checkbox"
+                  checked={cpActive}
+                  onChange={(e) => setCpActive(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700"
+                />
+                Afficher sur la carte du suivi client
+              </label>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCheckpointModal(false);
+                  setEditingCheckpoint(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {editingCheckpoint ? 'Enregistrer' : 'Ajouter le point'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Super Admin Full Data Purge Confirmation Modal */}
+      {showPurgeConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-rose-50 text-rose-700 rounded-xl shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Vider toutes les données enregistrées ?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Cette action supprime définitivement tous les colis, agences, véhicules, clients, tarifs, points de contrôle, litiges et journaux d&apos;activité actuellement stockés dans votre base de données. Votre compte Super Administrateur et les liens d&apos;accès spéciaux sont conservés.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={purgingData}
+                onClick={() => setShowPurgeConfirm(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-xl min-h-[40px]"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={purgingData}
+                onClick={async () => {
+                  setPurgingData(true);
+                  try {
+                    const deleted = await purgeAllOperationalData(firebaseUser.uid);
+                    setShowPurgeConfirm(false);
+                    setSelectedParcel(null);
+                    await loadAllData();
+                    notify(`Base nettoyée (${deleted} éléments supprimés).`, 'info');
+                  } finally {
+                    setPurgingData(false);
+                  }
+                }}
+                className="px-4 py-2 bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                {purgingData ? 'Suppression en cours...' : 'Confirmer la remise à zéro'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

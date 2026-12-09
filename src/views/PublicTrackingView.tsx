@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { CorridorMapSvg } from '../components/CorridorMapSvg';
+import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
@@ -21,14 +22,17 @@ import {
   createDispute,
   createParcel,
   fetchAgencies,
+  fetchCheckpoints,
   fetchDisputes,
   fetchParcels,
   fetchPublicTracking,
   fetchTariffs,
   getTodayDateKey,
+  syncEntityPhotos,
 } from '../services/logisticsService';
 import {
   Agency,
+  Checkpoint,
   Dispute,
   PARCEL_STATUS_META,
   Parcel,
@@ -65,6 +69,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   } | null>(null);
 
   const [agencies, setAgencies] = useState<Agency[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [tariffs, setTariffs] = useState<Tariff[]>([]);
   const [myParcels, setMyParcels] = useState<Parcel[]>([]);
   const [myDisputes, setMyDisputes] = useState<Dispute[]>([]);
@@ -95,6 +100,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const [reqMode, setReqMode] = useState<TransportMode>('standard');
   const [reqFragile, setReqFragile] = useState(false);
   const [reqPayMethod, setReqPayMethod] = useState<PaymentMethod>('mvola');
+  const [reqPendingPhotos, setReqPendingPhotos] = useState<PendingPhotoItem[]>([]);
   const [submittingReq, setSubmittingReq] = useState(false);
 
   // Dispute form state
@@ -105,9 +111,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
 
   useEffect(() => {
     void (async () => {
-      const [ag, tf] = await Promise.all([fetchAgencies(), fetchTariffs()]);
+      const [ag, tf, cp] = await Promise.all([
+        fetchAgencies(),
+        fetchTariffs(),
+        fetchCheckpoints().catch(() => []),
+      ]);
       setAgencies(ag);
       setTariffs(tf);
+      setCheckpoints(cp);
       if (ag.length > 0) {
         const firstId = ag[0].id;
         const lastId = ag[ag.length - 1].id;
@@ -212,6 +223,8 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           priceMGA: reqEstimatedPrice,
           paymentMethod: reqPayMethod,
           paymentStatus: 'non_paye',
+          photoCount: reqPendingPhotos.length,
+          ...(reqPendingPhotos[0]?.dataUrl ? { parcelPhotoDataUrl: reqPendingPhotos[0].dataUrl } : {}),
         },
         {
           uid: firebaseUser.uid,
@@ -219,11 +232,15 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           role: effectiveRole,
         }
       );
+      if (reqPendingPhotos.length > 0) {
+        await syncEntityPhotos('parcels', created.trackingCode, firebaseUser.uid, reqPendingPhotos, []);
+      }
       pushNotification(
         `Demande enregistrée · Votre code de suivi unique est ${created.trackingCode}.`,
         'success',
         true
       );
+      setReqPendingPhotos([]);
       setShowNewRequest(false);
       setCodeInput(created.trackingCode);
       await performLookup(created.trackingCode);
@@ -343,11 +360,13 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
             <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <h2 className="text-base font-bold text-slate-900">
-                  Trajet type sur l&apos;axe Antananarivo → Mananara Nord
+                  Points de contrôle du réseau
                 </h2>
-                <span className="text-xs text-slate-500">4 points de contrôle scannés</span>
+                <span className="text-xs text-slate-500">
+                  {(checkpoints.filter((c) => c.isActive !== false).length || agencies.filter((a) => a.isActive !== false).length)} point(s) configuré(s)
+                </span>
               </div>
-              <CorridorMapSvg progress={0} />
+              <CorridorMapSvg progress={0} checkpoints={checkpoints} agencies={agencies} />
             </div>
           )}
 
@@ -436,8 +455,11 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
               <CorridorMapSvg
                 originCity={tracking.originCity}
                 destinationCity={tracking.destinationCity}
+                currentCheckpoint={tracking.currentCheckpoint}
                 status={tracking.status}
                 progress={tracking.corridorProgress}
+                checkpoints={checkpoints}
+                agencies={agencies}
               />
 
               {/* Clean unboxed parcel metrics strip */}
@@ -1134,6 +1156,20 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 />
                 Colis fragile
               </label>
+
+              <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-100">
+                <MultiPhotoUploader
+                  label="Photos du colis (illimité, facultatif)"
+                  existingPhotos={[]}
+                  pendingPhotos={reqPendingPhotos}
+                  removedExistingIds={[]}
+                  onAddPending={(items) => setReqPendingPhotos((prev) => [...prev, ...items])}
+                  onRemovePending={(tempId) =>
+                    setReqPendingPhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                  }
+                  onToggleRemoveExisting={() => {}}
+                />
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
