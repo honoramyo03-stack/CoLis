@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
-import { Parcel, formatDateTime, formatMGA, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '../types/logistics';
+import { useAuth } from '../contexts/AuthContext';
+import { Parcel, formatDateTime, formatMGA, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, resolveOptionLabel } from '../types/logistics';
 import { downloadParcelLabelPdf } from '../utils/pdfExport';
 import { buildParcelQrPayload } from '../utils/qrPayload';
 
@@ -11,8 +12,9 @@ interface ParcelLabelModalProps {
 }
 
 export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
+  const { catalogOptions } = useAuth();
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const qrPayload = buildParcelQrPayload(parcel);
+  const qrPayload = buildParcelQrPayload(parcel, catalogOptions);
   const qrUrl = `/api/labels/${encodeURIComponent(parcel.trackingCode)}/qrcode.svg?payload=${encodeURIComponent(qrPayload)}`;
   const barcodeUrl = `/api/labels/${encodeURIComponent(parcel.trackingCode)}/barcode.svg`;
 
@@ -30,7 +32,7 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
   const handleDownloadPdf = async () => {
     setDownloadingPdf(true);
     try {
-      await downloadParcelLabelPdf(parcel);
+      await downloadParcelLabelPdf(parcel, catalogOptions);
     } finally {
       setDownloadingPdf(false);
     }
@@ -101,7 +103,7 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                   <span className="text-slate-500">Frais : </span>
                   <span className="font-bold">{formatMGA(parcel.priceMGA)}</span>
                   {' · '}
-                  <span>{PAYMENT_METHOD_LABELS[parcel.paymentMethod]}</span>
+                  <span>{resolveOptionLabel(parcel.paymentMethod, PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method')}</span>
                   {' ('}
                   <span className="font-semibold">{PAYMENT_STATUS_LABELS[parcel.paymentStatus]}</span>
                   {')'}

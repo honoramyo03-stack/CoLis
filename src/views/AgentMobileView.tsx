@@ -144,7 +144,7 @@ export function AgentMobileView() {
       return;
     }
     if (profile?.pinCode && targetStatus === 'livre' && pinInput !== profile.pinCode) {
-      pushNotification(`Code PIN agent requis pour confirmer la livraison finale (PIN: ${profile.pinCode}).`, 'warning', true);
+      pushNotification('Code PIN agent incorrect ou manquant pour confirmer la livraison finale.', 'warning', true);
       return;
     }
 

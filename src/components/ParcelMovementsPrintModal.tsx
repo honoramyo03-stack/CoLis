@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import {
   Parcel,
   PAYMENT_METHOD_LABELS,
@@ -8,6 +9,7 @@ import {
   TRANSPORT_MODE_LABELS,
   formatDateTime,
   formatMGA,
+  resolveOptionLabel,
 } from '../types/logistics';
 import { downloadMovementsPdf } from '../utils/pdfExport';
 import { buildParcelQrPayload, buildTrackingQrPayload } from '../utils/qrPayload';
@@ -43,9 +45,10 @@ export function ParcelMovementsPrintModal({
   movements,
   onClose,
 }: ParcelMovementsPrintModalProps) {
+  const { catalogOptions } = useAuth();
   const [downloading, setDownloading] = useState(false);
   const qrPayload = parcel
-    ? buildParcelQrPayload(parcel)
+    ? buildParcelQrPayload(parcel, catalogOptions)
     : buildTrackingQrPayload({
         trackingCode,
         originLabel,
@@ -67,6 +70,7 @@ export function ParcelMovementsPrintModal({
         weightKg,
         parcel,
         movements,
+        catalogOptions,
       });
     } finally {
       setDownloading(false);
@@ -160,10 +164,10 @@ export function ParcelMovementsPrintModal({
                       {' · '}
                       <span className="font-mono font-semibold">{formatMGA(parcel.priceMGA)}</span>
                       {' ('}
-                      {PAYMENT_METHOD_LABELS[parcel.paymentMethod]} · {PAYMENT_STATUS_LABELS[parcel.paymentStatus]}
+                      {resolveOptionLabel(parcel.paymentMethod, PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method')} · {PAYMENT_STATUS_LABELS[parcel.paymentStatus]}
                       {')'}
                       {' · '}
-                      {TRANSPORT_MODE_LABELS[parcel.transportMode]}
+                      {resolveOptionLabel(parcel.transportMode, TRANSPORT_MODE_LABELS, catalogOptions, 'transport_mode')}
                       {parcel.fragile ? ' · FRAGILE' : ''}
                     </div>
                   </div>

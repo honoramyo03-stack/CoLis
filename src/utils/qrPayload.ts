@@ -1,4 +1,5 @@
 import {
+  CatalogOption,
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -6,6 +7,7 @@ import {
   TRANSPORT_MODE_LABELS,
   formatDateTime,
   formatMGA,
+  resolveOptionLabel,
 } from '../types/logistics';
 
 function normalizeQrLine(val: string | number | undefined | null): string {
@@ -17,12 +19,12 @@ function normalizeQrLine(val: string | number | undefined | null): string {
     .trim();
 }
 
-export function buildParcelQrPayload(parcel: Parcel): string {
+export function buildParcelQrPayload(parcel: Parcel, catalogOptions?: CatalogOption[]): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const trackUrl = `${origin}/?track=${encodeURIComponent(parcel.trackingCode)}`;
   const statusLabel = PARCEL_STATUS_META[parcel.status]?.label || parcel.status;
-  const modeLabel = TRANSPORT_MODE_LABELS[parcel.transportMode] || parcel.transportMode;
-  const payMethod = PAYMENT_METHOD_LABELS[parcel.paymentMethod] || parcel.paymentMethod;
+  const modeLabel = resolveOptionLabel(parcel.transportMode, TRANSPORT_MODE_LABELS, catalogOptions, 'transport_mode');
+  const payMethod = resolveOptionLabel(parcel.paymentMethod, PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method');
   const payStatus = PAYMENT_STATUS_LABELS[parcel.paymentStatus] || parcel.paymentStatus;
 
   const lines = [

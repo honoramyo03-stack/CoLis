@@ -1453,6 +1453,390 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
   }
 }
 
+export async function seedTestSampleData(actor: {
+  uid: string;
+  displayName: string;
+  role: UserRole;
+}): Promise<{ parcelsCreated: number; trackingCodes: string[] }> {
+  // 1. Agencies (4 corridor stops if missing)
+  let currentAgencies = await fetchAgencies();
+  if (currentAgencies.length < 2) {
+    const sampleAgencies: Array<Omit<Agency, 'createdAt' | 'updatedAt'>> = [
+      {
+        id: 'AG-TNR',
+        code: 'TNR',
+        name: 'Agence Antananarivo — Ambodivona',
+        city: 'Antananarivo',
+        corridorOrder: 1,
+        address: 'Lot IVK 18 Ambodivona, Antananarivo 101',
+        phone: '+261 34 11 220 01',
+        openingHours: '07h00 – 18h00',
+        openDays: 'Lun – Sam',
+        managerName: 'Rabe Hery',
+        isActive: true,
+        isBlocked: false,
+      },
+      {
+        id: 'AG-TMM',
+        code: 'TMM',
+        name: 'Agence Toamasina — Boulevard Joffre',
+        city: 'Toamasina',
+        corridorOrder: 2,
+        address: 'Boulevard Joffre, Toamasina 501',
+        phone: '+261 34 11 220 02',
+        openingHours: '07h00 – 18h00',
+        openDays: 'Lun – Sam',
+        managerName: 'Rasoa Vololona',
+        isActive: true,
+        isBlocked: false,
+      },
+      {
+        id: 'AG-SNI',
+        code: 'SNI',
+        name: 'Relais Soanierana-Ivongo',
+        city: 'Soanierana-Ivongo',
+        corridorOrder: 3,
+        address: 'Près du débarcadère, Soanierana-Ivongo 515',
+        phone: '+261 34 11 220 03',
+        openingHours: '06h30 – 17h00',
+        openDays: 'Lun – Sam',
+        managerName: 'Andry Rakoto',
+        isActive: true,
+        isBlocked: false,
+      },
+      {
+        id: 'AG-MNR',
+        code: 'MNR',
+        name: 'Agence Mananara Nord — Centre',
+        city: 'Mananara Nord',
+        corridorOrder: 4,
+        address: 'Avenue de l’Indépendance, Mananara Nord 511',
+        phone: '+261 34 11 220 04',
+        openingHours: '07h00 – 17h30',
+        openDays: 'Lun – Sam',
+        managerName: 'Tsiry Randria',
+        isActive: true,
+        isBlocked: false,
+      },
+    ];
+    for (const ag of sampleAgencies) {
+      if (!currentAgencies.some((a) => a.id === ag.id)) {
+        await saveAgency(ag, true);
+      }
+    }
+    currentAgencies = await fetchAgencies();
+  }
+
+  const agTnr = currentAgencies[0];
+  const agTmm = currentAgencies[Math.min(1, currentAgencies.length - 1)];
+  const agSni = currentAgencies[Math.min(2, currentAgencies.length - 1)];
+  const agMnr = currentAgencies[currentAgencies.length - 1];
+
+  // 2. Checkpoints (4 corridor points if empty)
+  const existingCheckpoints = await fetchCheckpoints();
+  if (existingCheckpoints.length === 0) {
+    const sampleCps: Array<Omit<Checkpoint, 'createdAt' | 'updatedAt'>> = [
+      { id: 'CP-1', name: 'Départ Antananarivo', city: agTnr.city, subtitle: 'Enregistrement guichet', order: 1, agencyId: agTnr.id, isActive: true },
+      { id: 'CP-2', name: 'Hub Toamasina', city: agTmm.city, subtitle: 'Tri & transit portuaire', order: 2, agencyId: agTmm.id, isActive: true },
+      { id: 'CP-3', name: 'Relais Soanierana-Ivongo', city: agSni.city, subtitle: 'Passage bac & côtière', order: 3, agencyId: agSni.id, isActive: true },
+      { id: 'CP-4', name: 'Arrivée Mananara Nord', city: agMnr.city, subtitle: 'Retrait ou livraison', order: 4, agencyId: agMnr.id, isActive: true },
+    ];
+    for (const cp of sampleCps) {
+      await saveCheckpoint(cp, true);
+    }
+  }
+
+  // 3. Tariffs (4 routes if empty)
+  const existingTariffs = await fetchTariffs();
+  if (existingTariffs.length === 0) {
+    const sampleTariffs: Array<Omit<Tariff, 'updatedAt'>> = [
+      {
+        id: `TF-${agTnr.code}-${agTmm.code}`,
+        originAgencyId: agTnr.id,
+        destinationAgencyId: agTmm.id,
+        label: `${agTnr.city} -> ${agTmm.city}`,
+        basePriceMGA: 8000,
+        pricePerKgMGA: 2500,
+        pricePerVolumeM3MGA: 35000,
+        expressMultiplier: 1.45,
+        fragileSurchargeMGA: 3000,
+        insuranceRatePercent: 1.5,
+        promoDiscountPercent: 0,
+        estimatedHours: 14,
+        isActive: true,
+      },
+      {
+        id: `TF-${agTnr.code}-${agMnr.code}`,
+        originAgencyId: agTnr.id,
+        destinationAgencyId: agMnr.id,
+        label: `${agTnr.city} -> ${agMnr.city}`,
+        basePriceMGA: 14000,
+        pricePerKgMGA: 4500,
+        pricePerVolumeM3MGA: 55000,
+        expressMultiplier: 1.45,
+        fragileSurchargeMGA: 5000,
+        insuranceRatePercent: 1.5,
+        promoDiscountPercent: 0,
+        estimatedHours: 36,
+        isActive: true,
+      },
+      {
+        id: `TF-${agTmm.code}-${agMnr.code}`,
+        originAgencyId: agTmm.id,
+        destinationAgencyId: agMnr.id,
+        label: `${agTmm.city} -> ${agMnr.city}`,
+        basePriceMGA: 10000,
+        pricePerKgMGA: 3200,
+        pricePerVolumeM3MGA: 40000,
+        expressMultiplier: 1.4,
+        fragileSurchargeMGA: 4000,
+        insuranceRatePercent: 1.5,
+        promoDiscountPercent: 0,
+        estimatedHours: 20,
+        isActive: true,
+      },
+      {
+        id: `TF-${agSni.code}-${agMnr.code}`,
+        originAgencyId: agSni.id,
+        destinationAgencyId: agMnr.id,
+        label: `${agSni.city} -> ${agMnr.city}`,
+        basePriceMGA: 6000,
+        pricePerKgMGA: 2000,
+        pricePerVolumeM3MGA: 25000,
+        expressMultiplier: 1.35,
+        fragileSurchargeMGA: 2500,
+        insuranceRatePercent: 1,
+        promoDiscountPercent: 0,
+        estimatedHours: 8,
+        isActive: true,
+      },
+    ];
+    for (const tf of sampleTariffs) {
+      await saveTariff(tf, true);
+    }
+  }
+
+  // 4. Vehicles (4 test vehicles if < 4)
+  const existingVehicles = await fetchVehicles();
+  if (existingVehicles.length < 4) {
+    const sampleVehicles: Array<Omit<Vehicle, 'createdAt' | 'updatedAt'>> = [
+      { id: makeId('VH'), plateNumber: '4821 TBF', model: 'Mercedes Sprinter 4x4', type: 'sprinter', capacityKg: 1800, driverName: 'Jean-Marc', driverPhone: '+261 34 45 100 11', currentAgencyId: agTnr.id, nextAgencyId: agTmm.id, status: 'in_transit', gpsDeviceId: 'GPS-TC-101', isActive: true },
+      { id: makeId('VH'), plateNumber: '7190 TAD', model: 'Isuzu NPR 5T', type: 'truck', capacityKg: 5000, driverName: 'Fidy Rakoto', driverPhone: '+261 34 45 100 22', currentAgencyId: agTmm.id, nextAgencyId: agMnr.id, status: 'at_agency', gpsDeviceId: 'GPS-TC-102', isActive: true },
+      { id: makeId('VH'), plateNumber: 'VED-304', model: 'Vedette Rapide Soanierana', type: 'boat', capacityKg: 1200, driverName: 'Capt. Jocelyn', driverPhone: '+261 34 45 100 33', currentAgencyId: agSni.id, nextAgencyId: agMnr.id, status: 'in_transit', gpsDeviceId: 'GPS-TC-103', isActive: true },
+      { id: makeId('VH'), plateNumber: '2205 TAB', model: 'Toyota Hiace Fourgon', type: 'van', capacityKg: 1100, driverName: 'Tahina Solo', driverPhone: '+261 34 45 100 44', currentAgencyId: agMnr.id, status: 'at_agency', gpsDeviceId: 'GPS-TC-104', isActive: true },
+    ];
+    for (const v of sampleVehicles.slice(0, 4 - existingVehicles.length)) {
+      await saveVehicle(v, true);
+    }
+  }
+
+  // 5. Customers (4 test customers if < 4)
+  const existingCustomers = await fetchCustomers();
+  if (existingCustomers.length < 4) {
+    const sampleCustomers: Array<Omit<Customer, 'createdAt' | 'updatedAt'>> = [
+      { id: makeId('CUS'), fullName: 'Nirina Rasoanantenaina', phone: '+261 34 21 501 10', email: 'nirina.r@example.mg', address: 'Analakely, Antananarivo', totalParcels: 2, isBlocked: false, notes: 'Client régulier pièces détachées' },
+      { id: makeId('CUS'), fullName: 'Mamy Andriantsoa', phone: '+261 32 45 612 20', email: 'mamy.a@example.mg', address: 'Tanambao V, Toamasina', totalParcels: 1, isBlocked: false, notes: 'Livraison boutique centre-ville' },
+      { id: makeId('CUS'), fullName: 'Bodo Ravoniarisoa', phone: '+261 33 78 903 30', address: 'Bazar Be, Mananara Nord', totalParcels: 2, isBlocked: false, notes: 'Prévenir par appel avant retrait' },
+      { id: makeId('CUS'), fullName: 'Haja Razafindrabe', phone: '+261 34 89 415 40', address: 'Soanierana-Ivongo Centre', totalParcels: 1, isBlocked: false, notes: 'Produits secs & emballage carton' },
+    ];
+    for (const c of sampleCustomers.slice(0, 4 - existingCustomers.length)) {
+      await saveCustomer(c, true);
+    }
+  }
+
+  // 6. Staff / Agents (4 test agents if < 4 non-super-admin users)
+  const existingUsers = await fetchUsers();
+  if (existingUsers.length < 4) {
+    const sampleAgents: Array<Omit<UserProfile, 'uid' | 'createdAt' | 'updatedAt'>> = [
+      { email: 'agent.tana@tanacolis.mg', displayName: 'Koto Ravelo (Agent Tana)', phone: '+261 34 60 111 01', role: 'agent', agencyId: agTnr.id, agencyName: agTnr.name, status: 'active', pinCode: '1234', badgeNumber: 'AGT-TNR-01', jobTitle: 'Agent de quai' },
+      { email: 'agent.tmm@tanacolis.mg', displayName: 'Miora Lala (Agent Toamasina)', phone: '+261 34 60 111 02', role: 'agency_manager', agencyId: agTmm.id, agencyName: agTmm.name, status: 'active', pinCode: '2345', badgeNumber: 'MGR-TMM-02', jobTitle: 'Responsable hub Toamasina' },
+      { email: 'chauffeur.rn5@tanacolis.mg', displayName: 'Jean-Marc (Chauffeur)', phone: '+261 34 60 111 03', role: 'driver', agencyId: agTmm.id, agencyName: agTmm.name, status: 'active', pinCode: '3456', badgeNumber: 'DRV-03', jobTitle: 'Chauffeur poids lourd' },
+      { email: 'livreur.mnr@tanacolis.mg', displayName: 'Sitraka Paul (Livreur Mananara)', phone: '+261 34 60 111 04', role: 'courier', agencyId: agMnr.id, agencyName: agMnr.name, status: 'active', pinCode: '4567', badgeNumber: 'COU-MNR-04', jobTitle: 'Livreur final' },
+    ];
+    for (const ag of sampleAgents.slice(0, Math.max(0, 4 - existingUsers.length))) {
+      await createUserProfileAdmin(ag);
+    }
+  }
+
+  // 7. Create 5 realistic test parcels at different corridor stages
+  const parcelSpecs: Array<{
+    origin: Agency;
+    dest: Agency;
+    senderName: string;
+    senderPhone: string;
+    recipientName: string;
+    recipientPhone: string;
+    deliveryAddress: string;
+    content: string;
+    count: number;
+    weightKg: number;
+    dims: string;
+    fragile: boolean;
+    mode: TransportMode;
+    priceMGA: number;
+    payMethod: PaymentMethod;
+    payStatus: PaymentStatus;
+    targetStatus: ParcelStatus;
+    checkpointAgency: Agency;
+    note: string;
+  }> = [
+    {
+      origin: agTnr,
+      dest: agTmm,
+      senderName: 'Nirina Rasoanantenaina',
+      senderPhone: '+261 34 21 501 10',
+      recipientName: 'Mamy Andriantsoa',
+      recipientPhone: '+261 32 45 612 20',
+      deliveryAddress: 'Tanambao V, Toamasina',
+      content: 'Pièces mécaniques moto',
+      count: 1,
+      weightKg: 4.5,
+      dims: '40x30x25',
+      fragile: false,
+      mode: 'standard',
+      priceMGA: 19250,
+      payMethod: 'mvola',
+      payStatus: 'paye',
+      targetStatus: 'enregistre',
+      checkpointAgency: agTnr,
+      note: 'Enregistré au guichet Ambodivona',
+    },
+    {
+      origin: agTnr,
+      dest: agMnr,
+      senderName: 'Nirina Rasoanantenaina',
+      senderPhone: '+261 34 21 501 10',
+      recipientName: 'Bodo Ravoniarisoa',
+      recipientPhone: '+261 33 78 903 30',
+      deliveryAddress: 'Bazar Be, Mananara Nord',
+      content: 'Matériel informatique & imprimante',
+      count: 2,
+      weightKg: 12,
+      dims: '55x45x40',
+      fragile: true,
+      mode: 'express',
+      priceMGA: 103750,
+      payMethod: 'orange_money',
+      payStatus: 'paye',
+      targetStatus: 'en_transit',
+      checkpointAgency: agTnr,
+      note: 'Chargé dans le Sprinter 4821 TBF vers Toamasina',
+    },
+    {
+      origin: agTnr,
+      dest: agMnr,
+      senderName: 'Haja Razafindrabe',
+      senderPhone: '+261 34 89 415 40',
+      recipientName: 'Bodo Ravoniarisoa',
+      recipientPhone: '+261 33 78 903 30',
+      deliveryAddress: 'Centre-ville Mananara Nord',
+      content: 'Cartons de produits alimentaires secs',
+      count: 3,
+      weightKg: 18,
+      dims: '60x50x45',
+      fragile: false,
+      mode: 'fret',
+      priceMGA: 80750,
+      payMethod: 'cash',
+      payStatus: 'non_paye',
+      targetStatus: 'arrive_toamasina',
+      checkpointAgency: agTmm,
+      note: 'Arrivé au hub de Toamasina, en attente embarquement nord',
+    },
+    {
+      origin: agTmm,
+      dest: agMnr,
+      senderName: 'Mamy Andriantsoa',
+      senderPhone: '+261 32 45 612 20',
+      recipientName: 'Tsiry Randria',
+      recipientPhone: '+261 34 11 220 04',
+      deliveryAddress: 'Avenue de l’Indépendance, Mananara',
+      content: 'Fournitures scolaires et papeterie',
+      count: 2,
+      weightKg: 9.5,
+      dims: '45x35x30',
+      fragile: false,
+      mode: 'standard',
+      priceMGA: 40400,
+      payMethod: 'mvola',
+      payStatus: 'paye',
+      targetStatus: 'en_route_mananara',
+      checkpointAgency: agSni,
+      note: 'Passé Soanierana-Ivongo, en route vers Mananara Nord',
+    },
+    {
+      origin: agTnr,
+      dest: agTmm,
+      senderName: 'Koto Ravelo',
+      senderPhone: '+261 34 60 111 01',
+      recipientName: 'Rasoa Vololona',
+      recipientPhone: '+261 34 11 220 02',
+      deliveryAddress: 'Boulevard Joffre, Toamasina',
+      content: 'Documents administratifs & colis urgent',
+      count: 1,
+      weightKg: 2.5,
+      dims: '30x25x15',
+      fragile: true,
+      mode: 'express',
+      priceMGA: 23600,
+      payMethod: 'airtel_money',
+      payStatus: 'paye',
+      targetStatus: 'livre',
+      checkpointAgency: agTmm,
+      note: 'Colis remis au destinataire avec signature',
+    },
+  ];
+
+  const trackingCodes: string[] = [];
+  for (const spec of parcelSpecs) {
+    const created = await createParcel(
+      {
+        originAgency: spec.origin,
+        destinationAgency: spec.dest,
+        senderName: spec.senderName,
+        senderPhone: spec.senderPhone,
+        recipientName: spec.recipientName,
+        recipientPhone: spec.recipientPhone,
+        deliveryAddress: spec.deliveryAddress,
+        pickupPoint: spec.dest.name,
+        contentDescription: spec.content,
+        parcelCount: spec.count,
+        weightKg: spec.weightKg,
+        dimensions: spec.dims,
+        declaredValueMGA: 250000,
+        fragile: spec.fragile,
+        transportMode: spec.mode,
+        priceMGA: spec.priceMGA,
+        paymentMethod: spec.payMethod,
+        paymentStatus: spec.payStatus,
+        internalComments: 'Donnée de test générée pour vérification',
+      },
+      { ...actor, deviceInfo: 'Console Admin (Test)' }
+    );
+    trackingCodes.push(created.trackingCode);
+
+    if (spec.targetStatus !== 'enregistre') {
+      await updateParcelCheckpoint(
+        created,
+        spec.targetStatus,
+        {
+          id: spec.checkpointAgency.id,
+          name: spec.checkpointAgency.name,
+          city: spec.checkpointAgency.city,
+        },
+        { ...actor, deviceInfo: 'Console Admin (Test)' },
+        {
+          scanMethod: 'admin_override',
+          note: spec.note,
+          justification: 'Progression test',
+        }
+      );
+    }
+  }
+
+  return { parcelsCreated: trackingCodes.length, trackingCodes };
+}
+
 // --- Custom Admin Catalog Options (Transport Modes, Payment Methods, Roles, Vehicle Types) ---
 export function slugifyOptionCode(label: string): string {
   return (

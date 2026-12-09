@@ -1,12 +1,14 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import {
+  CatalogOption,
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   Parcel,
   formatDateTime,
   formatMGA,
+  resolveOptionLabel,
 } from '../types/logistics';
 
 import { buildParcelQrPayload, buildTrackingQrPayload } from './qrPayload';
@@ -123,6 +125,7 @@ export async function downloadMovementsPdf(params: {
   weightKg?: number;
   parcel?: Parcel;
   movements: PdfMovementItem[];
+  catalogOptions?: CatalogOption[];
 }): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -132,7 +135,7 @@ export async function downloadMovementsPdf(params: {
   let y = 16;
 
   const qrPayload = params.parcel
-    ? buildParcelQrPayload(params.parcel)
+    ? buildParcelQrPayload(params.parcel, params.catalogOptions)
     : buildTrackingQrPayload(params);
 
   const { qrPng, barcodeImg } = await getQrAndBarcodePngs(params.trackingCode, qrPayload);
@@ -302,13 +305,13 @@ export async function downloadMovementsPdf(params: {
   savePdfBlob(doc, `mouvements-${cleanPdfText(params.trackingCode)}.pdf`);
 }
 
-export async function downloadParcelLabelPdf(parcel: Parcel): Promise<void> {
+export async function downloadParcelLabelPdf(parcel: Parcel, catalogOptions?: CatalogOption[]): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const margin = 15;
   const boxWidth = 180;
   const y = 18;
 
-  const qrPayload = buildParcelQrPayload(parcel);
+  const qrPayload = buildParcelQrPayload(parcel, catalogOptions);
   const { qrPng, barcodeImg } = await getQrAndBarcodePngs(parcel.trackingCode, qrPayload);
 
   doc.setDrawColor(15, 23, 42);
@@ -379,7 +382,7 @@ export async function downloadParcelLabelPdf(parcel: Parcel): Promise<void> {
   );
   doc.text(
     cleanPdfText(
-      `Tarif : ${formatMGA(parcel.priceMGA)} · ${PAYMENT_METHOD_LABELS[parcel.paymentMethod] || parcel.paymentMethod} (${PAYMENT_STATUS_LABELS[parcel.paymentStatus]})`
+      `Tarif : ${formatMGA(parcel.priceMGA)} · ${resolveOptionLabel(parcel.paymentMethod, PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method')} (${PAYMENT_STATUS_LABELS[parcel.paymentStatus]})`
     ),
     margin + 6,
     y + 66

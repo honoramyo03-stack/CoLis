@@ -628,7 +628,11 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/parcels/$(parcelId))
           && (
             isOperationalStaff() ||
-            getAfter(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+            (
+              getAfter(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid &&
+              incoming().scanMethod == 'creation' &&
+              incoming().newStatus == 'enregistre'
+            )
           );
         allow update: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId) && isValidParcelEvent(incoming());
         allow delete: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId);
@@ -684,7 +688,10 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
           && (
             isOperationalStaff() ||
-            getAfter(/databases/$(database)/documents/parcels/$(trackingCode)).data.createdByUid == request.auth.uid
+            (
+              getAfter(/databases/$(database)/documents/parcels/$(trackingCode)).data.createdByUid == request.auth.uid &&
+              incoming().status == 'enregistre'
+            )
           );
         allow update: if isSuperAdmin() && isValidId(trackingCode) && isValidId(eventId) && isValidTrackingPublicEvent(incoming());
         allow delete: if isSuperAdmin() && isValidId(trackingCode) && isValidId(eventId);

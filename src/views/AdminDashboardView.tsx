@@ -73,6 +73,7 @@ import {
   savePortalAccess,
   saveTariff,
   saveVehicle,
+  seedTestSampleData,
   syncEntityPhotos,
   updateDisputeStatus,
   updateParcelCheckpoint,
@@ -339,6 +340,7 @@ export function AdminDashboardView() {
   const [editCatalogMultiplier, setEditCatalogMultiplier] = useState(1);
   const [editCatalogBaseRole, setEditCatalogBaseRole] = useState('agent');
   const [editCatalogPerms, setEditCatalogPerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
+  const [seedingTestData, setSeedingTestData] = useState(false);
 
   const canAccessAdmin =
     isAdminRole(effectiveRole, catalogOptions) &&
@@ -1564,6 +1566,39 @@ export function AdminDashboardView() {
                       Vider les données
                     </button>
                   </>
+                )}
+                {(effectiveRole === 'super_admin' || effectiveRole === 'admin') && (
+                  <button
+                    type="button"
+                    disabled={seedingTestData}
+                    onClick={async () => {
+                      if (!firebaseUser) return;
+                      setSeedingTestData(true);
+                      try {
+                        const res = await seedTestSampleData({
+                          uid: firebaseUser.uid,
+                          displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
+                          role: effectiveRole,
+                        });
+                        await loadAllData();
+                        notify(
+                          `${res.parcelsCreated} colis de test ajoutés (${res.trackingCodes.join(', ')}) avec agences, tarifs, véhicules, clients et agents.`,
+                          'success'
+                        );
+                      } catch (err) {
+                        notify(
+                          err instanceof Error ? err.message : "Erreur lors de l'ajout des données de test.",
+                          'error'
+                        );
+                      } finally {
+                        setSeedingTestData(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl min-h-[40px]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {seedingTestData ? 'Ajout en cours...' : 'Ajouter 5 données de test'}
+                  </button>
                 )}
                 <button
                   type="button"
