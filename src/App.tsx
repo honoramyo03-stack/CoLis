@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, LogIn, LogOut, X } from 'lucide-react';
+import { AlertTriangle, LogIn, LogOut, ScanLine, ShieldCheck, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { NotificationProvider } from './contexts/NotificationContext';
+import { AdaptiveChoiceField } from './components/AdaptiveChoiceField';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminDashboardView } from './views/AdminDashboardView';
 import { AgentMobileView } from './views/AgentMobileView';
 import { PublicTrackingView } from './views/PublicTrackingView';
 import { fetchAgencies } from './services/logisticsService';
-import { Agency, ROLE_LABELS, UserRole } from './types/logistics';
+import {
+  Agency,
+  ROLE_LABELS,
+  UserRole,
+  buildMergedOptionList,
+  isAdminRole,
+  resolveOptionLabel,
+} from './types/logistics';
 
 function formatClockWithSeconds(now: Date): string {
   return now.toLocaleTimeString('fr-FR', {
@@ -33,6 +41,7 @@ function MainShell() {
     signInWithGoogle,
     signInLoading,
     signOut,
+    catalogOptions,
     authError,
     clearAuthError,
   } = useAuth();
@@ -63,13 +72,15 @@ function MainShell() {
     void fetchAgencies().then(setAgencies).catch(() => {});
   }, [isSuperOrAdmin]);
 
+  const roleOptions = buildMergedOptionList(ROLE_LABELS, catalogOptions, 'user_role');
+
   const activeViewMode: 'public' | 'agent' | 'admin' =
     isSuperOrAdmin && previewRole
       ? previewRole === 'client' || previewRole === 'recipient'
         ? 'public'
-        : previewRole === 'agent' || previewRole === 'driver' || previewRole === 'courier'
-        ? 'agent'
-        : 'admin'
+        : isAdminRole(previewRole, catalogOptions)
+        ? 'admin'
+        : 'agent'
       : portalMode;
 
   return (
@@ -96,7 +107,7 @@ function MainShell() {
             </time>
           </div>
 
-          {/* Zone 2: Only visible on special portals (/agent-rn5 or /admin-rn5) */}
+          {/* Zone 2: Only visible on special portals */}
           {portalMode !== 'public' ? (
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
               <span className="py-1 border-b-2 border-emerald-700 text-slate-900 font-semibold whitespace-nowrap">
@@ -144,6 +155,33 @@ function MainShell() {
         </div>
       </header>
 
+      {/* Temporary quick links from client view to Agent and Admin spaces */}
+      {portalMode === 'public' && (
+        <div className="bg-slate-100/80 border-b border-slate-200 no-print">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 font-medium">Accès rapide (temporaire) :</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigatePortal('/agent-rn5')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                Espace Agent
+              </button>
+              <button
+                type="button"
+                onClick={() => navigatePortal('/admin-rn5')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Espace Admin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {authError && (
         <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 py-2.5 text-xs text-red-900 no-print" role="alert">
           <div className="max-w-[1440px] mx-auto flex items-start justify-between gap-3">
@@ -169,35 +207,31 @@ function MainShell() {
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
             <div className="truncate">
               Connecté : <span className="font-semibold text-slate-900">{profile?.displayName}</span> ·{' '}
-              <span>{ROLE_LABELS[effectiveRole]}</span>
+              <span>{resolveOptionLabel(effectiveRole, ROLE_LABELS, catalogOptions, 'user_role')}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Simuler un rôle"
+              <AdaptiveChoiceField
+                compact
+                ariaLabel="Simuler un rôle"
                 value={previewRole || ''}
-                onChange={(e) => setPreviewRole((e.target.value || null) as UserRole | null)}
-                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
-              >
-                <option value="">Rôle réel ({ROLE_LABELS[profile.role]})</option>
-                {(Object.keys(ROLE_LABELS) as UserRole[]).map((roleKey) => (
-                  <option key={roleKey} value={roleKey}>
-                    Aperçu : {ROLE_LABELS[roleKey]}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Agence active"
+                onChange={(v) => setPreviewRole((v || null) as UserRole | null)}
+                options={[
+                  { value: '', label: `Rôle réel (${resolveOptionLabel(profile.role, ROLE_LABELS, catalogOptions, 'user_role')})` },
+                  ...roleOptions.map((r) => ({ value: r.value, label: `Aperçu : ${r.label}` })),
+                ]}
+                selectClassName="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+              />
+              <AdaptiveChoiceField
+                compact
+                ariaLabel="Agence active"
                 value={previewAgencyId || profile.agencyId || ''}
-                onChange={(e) => setPreviewAgencyId(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
-              >
-                <option value="">Agence : {agencies.length === 0 ? 'Aucune agence' : 'Par défaut'}</option>
-                {agencies.map((ag) => (
-                  <option key={ag.id} value={ag.id}>
-                    Agence : {ag.city}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setPreviewAgencyId(v)}
+                options={[
+                  { value: '', label: `Agence : ${agencies.length === 0 ? 'Aucune agence' : 'Par défaut'}` },
+                  ...agencies.map((ag) => ({ value: ag.id, label: ag.city })),
+                ]}
+                selectClassName="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+              />
               {previewRole && (
                 <button
                   type="button"
@@ -213,14 +247,14 @@ function MainShell() {
             <div className="bg-amber-50 border-t border-amber-200 px-4 sm:px-6 py-1.5 text-xs text-amber-950">
               <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  Mode simulation actif : <strong>{ROLE_LABELS[previewRole]}</strong> · Interface affichée selon les permissions réelles de ce rôle.
+                  Mode simulation actif : <strong>{resolveOptionLabel(previewRole, ROLE_LABELS, catalogOptions, 'user_role')}</strong> · Interface affichée selon les permissions réelles de ce rôle.
                 </span>
                 <button
                   type="button"
                   onClick={() => setPreviewRole(null)}
                   className="font-semibold underline hover:text-amber-800"
                 >
-                  Revenir à {ROLE_LABELS[profile.role]}
+                  Revenir à {resolveOptionLabel(profile.role, ROLE_LABELS, catalogOptions, 'user_role')}
                 </button>
               </div>
             </div>

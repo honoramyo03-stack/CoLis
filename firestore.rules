@@ -72,7 +72,7 @@ service cloud.firestore {
       return isVerified() && (
         isAdmin() ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['super_admin', 'admin', 'agency_manager', 'agent', 'driver', 'courier'] &&
+         !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['client', 'recipient']) &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
       );
     }
@@ -103,7 +103,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && data.role in ['super_admin', 'admin', 'agency_manager', 'agent', 'driver', 'courier', 'client', 'recipient']
+        && isValidId(data.role) && data.role.size() >= 2 && data.role.size() <= 64
         && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
         && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 120))
         && data.status in ['active', 'blocked', 'inactive']
@@ -194,7 +194,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.plateNumber is string && data.plateNumber.size() >= 2 && data.plateNumber.size() <= 32
         && (!('model' in data) || (data.model is string && data.model.size() <= 100))
-        && data.type in ['camion', 'fourgon', 'taxi_brousse', 'moto']
+        && isValidId(data.type) && data.type.size() >= 2 && data.type.size() <= 64
         && data.capacityKg is number && data.capacityKg > 0
         && (!('driverUid' in data) || (data.driverUid is string && data.driverUid.size() <= 128))
         && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
@@ -261,9 +261,9 @@ service cloud.firestore {
         && (!('dimensions' in data) || (data.dimensions is string && data.dimensions.size() <= 64))
         && (!('declaredValueMGA' in data) || (data.declaredValueMGA is number && data.declaredValueMGA >= 0))
         && data.fragile is bool
-        && data.transportMode in ['standard', 'express', 'fret']
+        && isValidId(data.transportMode) && data.transportMode.size() >= 2 && data.transportMode.size() <= 64
         && data.priceMGA is number && data.priceMGA >= 0
-        && data.paymentMethod in ['especes', 'mvola', 'orange_money', 'airtel_money', 'a_la_livraison']
+        && isValidId(data.paymentMethod) && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 64
         && data.paymentStatus in ['paye', 'non_paye', 'partiel']
         && (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
         && data.status in ['enregistre', 'en_attente_depart', 'en_transit', 'arrive_toamasina', 'en_route_mananara', 'arrive_agence', 'en_livraison', 'livre', 'en_retard', 'signale_perdu', 'annule']
@@ -393,6 +393,36 @@ service cloud.firestore {
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 160))
         && isValidId(data.uploadedByUid) && data.uploadedByUid == request.auth.uid
         && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidVaultArchiveRecord(data) {
+      return data.keys().hasAll(['id', 'entityType', 'entityId', 'operation', 'actorUid', 'payload', 'recordedAt'])
+        && data.keys().hasOnly(['id', 'entityType', 'entityId', 'operation', 'actorUid', 'actorName', 'summary', 'payload', 'recordedAt'])
+        && isValidId(data.id)
+        && data.entityType in ['parcel', 'parcel_event', 'agency', 'tariff', 'vehicle', 'customer', 'user', 'dispute', 'checkpoint', 'activity_log', 'photo_batch', 'catalog_option', 'portal_access']
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.operation in ['create', 'update', 'snapshot']
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 240))
+        && data.payload is map && data.payload.size() <= 64
+        && isValidTimestamp(data.recordedAt);
+    }
+
+    function isValidCatalogOption(data) {
+      return data.keys().hasAll(['id', 'category', 'code', 'label', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'category', 'code', 'label', 'description', 'baseTemplate', 'multiplier', 'permissions', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.category in ['transport_mode', 'payment_method', 'user_role', 'vehicle_type']
+        && isValidId(data.code) && data.code.size() >= 2 && data.code.size() <= 64
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200))
+        && (!('baseTemplate' in data) || (data.baseTemplate is string && data.baseTemplate.size() <= 64))
+        && (!('multiplier' in data) || (data.multiplier is number && data.multiplier >= 0.1 && data.multiplier <= 20))
+        && (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 20 && data.permissions.hasOnly(['view_admin_dashboard', 'manage_parcels', 'override_status', 'delete_parcel', 'manage_agents', 'manage_agencies', 'manage_vehicles', 'manage_customers', 'manage_tariffs', 'view_reports', 'manage_disputes', 'agent_scan', 'register_parcel', 'deliver_parcel', 'file_dispute'])))
+        && data.isActive is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
     }
 
     // --- Collection Rules ---
@@ -700,6 +730,41 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(checkpointId);
+    }
+
+    // Stockage protégé (coffre-fort immuable) : enregistrement autorisé, suppression et modification interdites
+    match /vaultArchive/{recordId} {
+      allow get: if isSuperAdmin() && isValidId(recordId);
+      allow list: if isSuperAdmin();
+      allow create: if isVerified() && isValidId(recordId) && isValidVaultArchiveRecord(incoming())
+        && incoming().id == recordId
+        && incoming().recordedAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+
+      match /photos/{photoId} {
+        allow get: if isSuperAdmin() && isValidId(recordId) && isValidId(photoId);
+        allow list: if isSuperAdmin() && isValidId(recordId);
+        allow create: if isVerified() && isValidId(recordId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/vaultArchive/$(recordId));
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    match /catalogOptions/{optionId} {
+      allow get: if isValidId(optionId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(optionId) && isValidCatalogOption(incoming())
+        && incoming().id == optionId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(optionId) && isValidCatalogOption(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(optionId);
     }
   }
 }

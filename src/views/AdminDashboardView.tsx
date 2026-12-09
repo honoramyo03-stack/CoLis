@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Truck,
   Unlock,
@@ -32,6 +33,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
@@ -42,6 +44,7 @@ import {
   createParcel,
   createUserProfileAdmin,
   deleteAgency,
+  deleteCatalogOption,
   deleteCheckpoint,
   deleteCustomer,
   deleteTariff,
@@ -58,9 +61,12 @@ import {
   fetchPortalAccessList,
   fetchTariffs,
   fetchUsers,
+  fetchVaultArchivePhotos,
+  fetchVaultArchiveRecords,
   fetchVehicles,
   purgeAllOperationalData,
   saveAgency,
+  saveCatalogOption,
   saveCheckpoint,
   saveCustomer,
   savePortalAccess,
@@ -75,6 +81,7 @@ import {
 import {
   ActivityLog,
   Agency,
+  CatalogOptionCategory,
   Checkpoint,
   Customer,
   Dispute,
@@ -82,25 +89,34 @@ import {
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
+  PERMISSION_LABELS,
   Parcel,
   ParcelEvent,
   ParcelStatus,
   PaymentMethod,
   PaymentStatus,
+  Permission,
   PhotoEntityCollection,
   PortalAccess,
   ROLE_LABELS,
+  ROLE_PERMISSIONS,
   TRANSPORT_MODE_LABELS,
   Tariff,
   TransportMode,
   UserProfile,
   UserRole,
+  VEHICLE_TYPE_LABELS,
+  VaultArchiveRecord,
+  VaultEntityType,
   Vehicle,
+  buildMergedOptionList,
   calculateTariffPrice,
   formatDateTime,
+  formatDateTimeWithSeconds,
   formatMGA,
   hasPermission,
   isAdminRole,
+  resolveOptionLabel,
 } from '../types/logistics';
 import { downloadAdminReportPdf } from '../utils/pdfExport';
 
@@ -124,6 +140,8 @@ export function AdminDashboardView() {
     authError,
     setPreviewRole,
     setPreviewAgencyId,
+    catalogOptions,
+    refreshCatalogOptions,
   } = useAuth();
   const { pushNotification } = useNotification();
   const [section, setSection] = useState<AdminSection>('dashboard');
@@ -141,9 +159,16 @@ export function AdminDashboardView() {
   const [portalAccessList, setPortalAccessList] = useState<PortalAccess[]>([]);
   const [copiedPortalId, setCopiedPortalId] = useState<string | null>(null);
 
-  // Full database purge confirmation
+  // Full database purge confirmation & read-only protected vault inspection
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [purgingData, setPurgingData] = useState(false);
+  const [showVaultModal, setShowVaultModal] = useState(false);
+  const [vaultRecords, setVaultRecords] = useState<VaultArchiveRecord[]>([]);
+  const [loadingVault, setLoadingVault] = useState(false);
+  const [vaultFilter, setVaultFilter] = useState<'all' | VaultEntityType>('all');
+  const [vaultExpandedId, setVaultExpandedId] = useState<string | null>(null);
+  const [vaultPhotosByRecord, setVaultPhotosByRecord] = useState<Record<string, EntityPhoto[]>>({});
+  const [loadingVaultPhotosId, setLoadingVaultPhotosId] = useState<string | null>(null);
 
   // Multi-photo uploader shared modal state
   const [modalExistingPhotos, setModalExistingPhotos] = useState<EntityPhoto[]>([]);
@@ -296,7 +321,30 @@ export function AdminDashboardView() {
   const [repDays, setRepDays] = useState<number>(30);
   const [disputeReplyDrafts, setDisputeReplyDrafts] = useState<Record<string, string>>({});
 
-  const canAccessAdmin = isAdminRole(effectiveRole) && hasPermission(effectiveRole, 'view_admin_dashboard');
+  // Custom catalog options inline & management state (transport modes, payment methods, roles, vehicle types)
+  const [newCatalogCategory, setNewCatalogCategory] = useState<CatalogOptionCategory>('transport_mode');
+  const [newCatalogLabel, setNewCatalogLabel] = useState('');
+  const [newCatalogMultiplier, setNewCatalogMultiplier] = useState(1);
+  const [newCatalogBaseRole, setNewCatalogBaseRole] = useState('agent');
+  const [newCatalogPerms, setNewCatalogPerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
+  const [savingCatalog, setSavingCatalog] = useState(false);
+
+  // Quick inline creators inside modals
+  const [showInlineModeAdd, setShowInlineModeAdd] = useState(false);
+  const [inlineModeLabel, setInlineModeLabel] = useState('');
+  const [inlineModeMultiplier, setInlineModeMultiplier] = useState(1);
+  const [showInlinePayAdd, setShowInlinePayAdd] = useState(false);
+  const [inlinePayLabel, setInlinePayLabel] = useState('');
+  const [showInlineVehTypeAdd, setShowInlineVehTypeAdd] = useState(false);
+  const [inlineVehTypeLabel, setInlineVehTypeLabel] = useState('');
+  const [showInlineRoleAdd, setShowInlineRoleAdd] = useState(false);
+  const [inlineRoleLabel, setInlineRoleLabel] = useState('');
+  const [inlineRoleBase, setInlineRoleBase] = useState('agent');
+  const [inlineRolePerms, setInlineRolePerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
+
+  const canAccessAdmin =
+    isAdminRole(effectiveRole, catalogOptions) &&
+    hasPermission(effectiveRole, 'view_admin_dashboard', catalogOptions);
 
   const notify = (msg: string, tone: NotificationTone = 'success') => {
     pushNotification(msg, tone);
@@ -324,6 +372,40 @@ export function AdminDashboardView() {
     await syncEntityPhotos(col, entityId, firebaseUser.uid, modalPendingPhotos, modalRemovedPhotoIds);
   };
 
+  const loadVaultRecords = async () => {
+    if (effectiveRole !== 'super_admin') return;
+    setLoadingVault(true);
+    try {
+      const records = await fetchVaultArchiveRecords();
+      setVaultRecords(records);
+    } finally {
+      setLoadingVault(false);
+    }
+  };
+
+  const openVaultModal = () => {
+    setShowVaultModal(true);
+    setVaultExpandedId(null);
+    void loadVaultRecords();
+  };
+
+  const toggleVaultRecordDetails = async (rec: VaultArchiveRecord) => {
+    if (vaultExpandedId === rec.id) {
+      setVaultExpandedId(null);
+      return;
+    }
+    setVaultExpandedId(rec.id);
+    if (rec.entityType === 'photo_batch' && !vaultPhotosByRecord[rec.id]) {
+      setLoadingVaultPhotosId(rec.id);
+      try {
+        const photos = await fetchVaultArchivePhotos(rec.id);
+        setVaultPhotosByRecord((prev) => ({ ...prev, [rec.id]: photos }));
+      } finally {
+        setLoadingVaultPhotosId(null);
+      }
+    }
+  };
+
   const loadAllData = async () => {
     if (!firebaseUser || !canAccessAdmin) return;
     setLoading(true);
@@ -335,10 +417,11 @@ export function AdminDashboardView() {
         fetchTariffs(),
         fetchVehicles(),
         fetchCustomers(),
-        hasPermission(effectiveRole, 'manage_agents') ? fetchUsers().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchUsers().catch(() => []) : Promise.resolve([]),
         fetchDisputes(true, firebaseUser.uid),
-        hasPermission(effectiveRole, 'manage_agents') ? fetchActivityLogs().catch(() => []) : Promise.resolve([]),
-        hasPermission(effectiveRole, 'manage_agents') ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchActivityLogs().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
+        refreshCatalogOptions().catch(() => undefined),
       ]);
       setParcels(px);
       setAgencies(ag);
@@ -358,7 +441,7 @@ export function AdminDashboardView() {
 
   useEffect(() => {
     void loadAllData();
-  }, [firebaseUser, effectiveRole]);
+  }, [firebaseUser, effectiveRole, catalogOptions.length]);
 
   useEffect(() => {
     const permBySection: Partial<Record<AdminSection, Parameters<typeof hasPermission>[1]>> = {
@@ -371,10 +454,10 @@ export function AdminDashboardView() {
       reports: 'view_reports',
     };
     const requiredPerm = permBySection[section];
-    if (requiredPerm && !hasPermission(effectiveRole, requiredPerm)) {
+    if (requiredPerm && !hasPermission(effectiveRole, requiredPerm, catalogOptions)) {
       setSection('dashboard');
     }
-  }, [effectiveRole, section]);
+  }, [effectiveRole, section, catalogOptions]);
 
   const openParcelDetail = async (parcel: Parcel) => {
     setSelectedParcel(parcel);
@@ -466,15 +549,34 @@ export function AdminDashboardView() {
     });
   }, [parcels, searchTerm, statusFilter, destFilter, showArchived]);
 
+  const roleOptions = useMemo(
+    () => buildMergedOptionList(ROLE_LABELS, catalogOptions, 'user_role'),
+    [catalogOptions]
+  );
+  const transportModeOptions = useMemo(
+    () => buildMergedOptionList(TRANSPORT_MODE_LABELS, catalogOptions, 'transport_mode'),
+    [catalogOptions]
+  );
+  const paymentMethodOptions = useMemo(
+    () => buildMergedOptionList(PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method'),
+    [catalogOptions]
+  );
+  const vehicleTypeOptions = useMemo(
+    () => buildMergedOptionList(VEHICLE_TYPE_LABELS, catalogOptions, 'vehicle_type'),
+    [catalogOptions]
+  );
+
   const activeCreateTariff = useMemo(
     () => tariffs.find((t) => t.originAgencyId === cOrigin && t.destinationAgencyId === cDest) || tariffs[0],
     [tariffs, cOrigin, cDest]
   );
 
-  const computedCreatePrice = useMemo(
-    () => calculateTariffPrice(activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared),
-    [activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared]
-  );
+  const computedCreatePrice = useMemo(() => {
+    const customMult = catalogOptions.find(
+      (o) => o.category === 'transport_mode' && o.code === cMode
+    )?.multiplier;
+    return calculateTariffPrice(activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared, customMult);
+  }, [activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared, catalogOptions]);
 
   const openCreateParcelModal = () => {
     setEditingParcel(null);
@@ -768,7 +870,7 @@ export function AdminDashboardView() {
           <AlertTriangle className="w-10 h-10 text-amber-600 mx-auto" />
           <h1 className="text-lg font-bold text-slate-900">Accès administrateur requis</h1>
           <p className="text-sm text-slate-600">
-            Votre rôle actuel ({ROLE_LABELS[effectiveRole]}) ne dispose pas des permissions d&apos;administration.
+            Votre rôle actuel ({resolveOptionLabel(effectiveRole, ROLE_LABELS, catalogOptions, 'user_role')}) ne dispose pas des permissions d&apos;administration.
           </p>
         </div>
       </div>
@@ -957,16 +1059,200 @@ export function AdminDashboardView() {
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'dashboard', label: 'Tableau de bord', icon: <BarChart3 className="w-4 h-4" />, visible: true },
-    { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels') },
-    { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents') },
-    { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies') },
-    { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles') },
-    { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers') },
-    { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs') },
-    { id: 'reports', label: 'Rapports & Litiges', icon: <FileSpreadsheet className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'view_reports') },
+    { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels', catalogOptions) },
+    { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents', catalogOptions) },
+    { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies', catalogOptions) },
+    { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles', catalogOptions) },
+    { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers', catalogOptions) },
+    { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) },
+    { id: 'reports', label: 'Rapports & Litiges', icon: <FileSpreadsheet className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'view_reports', catalogOptions) },
   ];
 
   const visibleNavItems = navItems.filter((n) => n.visible);
+
+  const handleSaveNewCatalogItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCatalogLabel.trim()) return;
+    setSavingCatalog(true);
+    try {
+      const saved = await saveCatalogOption({
+        category: newCatalogCategory,
+        label: newCatalogLabel.trim(),
+        ...(newCatalogCategory === 'transport_mode' ? { multiplier: newCatalogMultiplier } : {}),
+        ...(newCatalogCategory === 'user_role'
+          ? { baseTemplate: newCatalogBaseRole, permissions: newCatalogPerms }
+          : {}),
+      });
+      await refreshCatalogOptions();
+      setNewCatalogLabel('');
+      notify(`Nouvel élément ajouté : ${saved.label}`);
+    } finally {
+      setSavingCatalog(false);
+    }
+  };
+
+  const renderCustomCatalogCard = (title = 'Modes, Types & Rôles personnalisés') => {
+    const customOnly = catalogOptions.filter((o) => o.isActive !== false);
+    const catLabels: Record<CatalogOptionCategory, string> = {
+      transport_mode: 'Mode de transport',
+      payment_method: 'Mode de paiement',
+      user_role: 'Rôle agent / membre',
+      vehicle_type: 'Type de véhicule',
+    };
+    return (
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">{title}</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Ajoutez vos propres modes de transport, modes de paiement, rôles (avec permissions par cases à cocher) et types de véhicule.
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveNewCatalogItem} className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Catégorie à ajouter</label>
+            <AdaptiveChoiceField
+              ariaLabel="Catégorie d'option personnalisée"
+              value={newCatalogCategory}
+              onChange={(val) => setNewCatalogCategory(val as CatalogOptionCategory)}
+              options={[
+                { value: 'transport_mode', label: 'Mode de transport' },
+                { value: 'payment_method', label: 'Mode de paiement' },
+                { value: 'user_role', label: 'Rôle membre' },
+                { value: 'vehicle_type', label: 'Type de véhicule' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Nom / Libellé</label>
+              <input
+                required
+                minLength={2}
+                value={newCatalogLabel}
+                onChange={(e) => setNewCatalogLabel(e.target.value)}
+                placeholder={
+                  newCatalogCategory === 'transport_mode'
+                    ? 'Ex. Maritime / Pirogue rapide'
+                    : newCatalogCategory === 'payment_method'
+                    ? 'Ex. Virement BNI / Chèque'
+                    : newCatalogCategory === 'user_role'
+                    ? 'Ex. Superviseur Portuaire'
+                    : 'Ex. Camion frigorifique'
+                }
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl min-h-[38px]"
+              />
+            </div>
+
+            {newCatalogCategory === 'transport_mode' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Coefficient tarifaire</label>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.2}
+                  max={10}
+                  value={newCatalogMultiplier}
+                  onChange={(e) => setNewCatalogMultiplier(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl min-h-[38px]"
+                />
+              </div>
+            )}
+
+            {newCatalogCategory === 'user_role' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Modèle de base</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Modèle de base du rôle"
+                  value={newCatalogBaseRole}
+                  onChange={(val) => {
+                    setNewCatalogBaseRole(val);
+                    setNewCatalogPerms(ROLE_PERMISSIONS[val] || ROLE_PERMISSIONS.agent);
+                  }}
+                  options={[
+                    { value: 'agent', label: 'Agent terrain' },
+                    { value: 'driver', label: 'Chauffeur' },
+                    { value: 'courier', label: 'Livreur' },
+                    { value: 'agency_manager', label: "Responsable d'agence" },
+                    { value: 'admin', label: 'Administrateur' },
+                  ]}
+                />
+              </div>
+            )}
+          </div>
+
+          {newCatalogCategory === 'user_role' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Permissions du rôle (choix multiple)
+              </label>
+              <AdaptiveChoiceField
+                multiple
+                compact
+                ariaLabel="Permissions du nouveau rôle"
+                values={newCatalogPerms}
+                onChange={(vals) => setNewCatalogPerms(vals as Permission[])}
+                options={Object.entries(PERMISSION_LABELS).map(([value, label]) => ({ value, label }))}
+              />
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingCatalog || !newCatalogLabel.trim()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl min-h-[38px]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {savingCatalog ? 'Ajout...' : 'Ajouter cet élément'}
+            </button>
+          </div>
+        </form>
+
+        {customOnly.length > 0 ? (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {customOnly.map((opt) => (
+              <div key={opt.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">
+                      {catLabels[opt.category]}
+                    </span>
+                    <span className="text-xs font-bold text-slate-900">{opt.label}</span>
+                    <span className="text-[11px] font-mono text-slate-400">{opt.code}</span>
+                    {opt.category === 'transport_mode' && typeof opt.multiplier === 'number' && (
+                      <span className="text-[11px] font-mono text-slate-600">×{opt.multiplier}</span>
+                    )}
+                  </div>
+                  {opt.category === 'user_role' && opt.permissions && opt.permissions.length > 0 && (
+                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {opt.permissions.length} permission(s) : {opt.permissions.map((p) => PERMISSION_LABELS[p] || p).join(', ')}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void deleteCatalogOption(opt.id).then(async () => {
+                      await refreshCatalogOptions();
+                      notify(`Option « ${opt.label} » supprimée de l'affichage.`);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[30px]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Supprimer
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">Aucun mode, type ou rôle personnalisé ajouté pour l&apos;instant.</p>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
@@ -974,7 +1260,7 @@ export function AdminDashboardView() {
       <aside className="lg:w-64 shrink-0 space-y-4 no-print">
         <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-1">
           <div className="px-3 py-2 text-xs font-medium text-slate-500">
-            {ROLE_LABELS[effectiveRole]}
+            {resolveOptionLabel(effectiveRole, ROLE_LABELS, catalogOptions, 'user_role')}
           </div>
           {visibleNavItems.map((item) => (
             <button
@@ -1018,14 +1304,24 @@ export function AdminDashboardView() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {effectiveRole === 'super_admin' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowPurgeConfirm(true)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl min-h-[40px]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Vider les données
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={openVaultModal}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl min-h-[40px]"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Coffre-fort protégé
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPurgeConfirm(true)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl min-h-[40px]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Vider les données
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1115,26 +1411,27 @@ export function AdminDashboardView() {
                   placeholder="Rechercher par code, nom, téléphone, destination..."
                   className="flex-1 min-w-[220px] px-3.5 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
                 />
-                <select
+                <AdaptiveChoiceField
+                  ariaLabel="Filtrer par statut"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
-                >
-                  <option value="all">Tous statuts</option>
-                  {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
-                    <option key={k} value={k}>{m.shortLabel}</option>
-                  ))}
-                </select>
-                <select
+                  onChange={setStatusFilter}
+                  selectClassName="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                  options={[
+                    { value: 'all', label: 'Tous statuts' },
+                    ...Object.entries(PARCEL_STATUS_META).map(([k, m]) => ({ value: k, label: m.shortLabel })),
+                  ]}
+                />
+                <AdaptiveChoiceField
+                  compact
+                  ariaLabel="Filtrer par destination"
                   value={destFilter}
-                  onChange={(e) => setDestFilter(e.target.value)}
-                  className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]"
-                >
-                  <option value="all">Toutes destinations</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.city}</option>
-                  ))}
-                </select>
+                  onChange={setDestFilter}
+                  selectClassName="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                  options={[
+                    { value: 'all', label: 'Toutes destinations' },
+                    ...agencies.map((a) => ({ value: a.id, label: a.city })),
+                  ]}
+                />
                 <label className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-700">
                   <input
                     type="checkbox"
@@ -1268,36 +1565,31 @@ export function AdminDashboardView() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
+                  <AdaptiveChoiceField
+                    dark
+                    compact
+                    ariaLabel="Choisir le rôle à simuler"
                     value={simRoleSelect}
-                    onChange={(e) => setSimRoleSelect(e.target.value as UserRole)}
-                    aria-label="Choisir le rôle à simuler"
-                    className="px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white min-h-[38px]"
-                  >
-                    {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
-                      <option key={k} value={k}>
-                        {lbl}
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                    onChange={(val) => setSimRoleSelect(val as UserRole)}
+                    options={roleOptions.map((o) => ({ value: o.value, label: o.label }))}
+                  />
+                  <AdaptiveChoiceField
+                    dark
+                    compact
+                    ariaLabel="Choisir l'agence à simuler"
                     value={simAgencySelect}
-                    onChange={(e) => setSimAgencySelect(e.target.value)}
-                    aria-label="Choisir l'agence à simuler"
-                    className="px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white min-h-[38px]"
-                  >
-                    {agencies.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.city}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSimAgencySelect}
+                    options={agencies.map((a) => ({ value: a.id, label: a.city }))}
+                  />
                   <button
                     type="button"
                     onClick={() => {
                       setPreviewAgencyId(simAgencySelect);
                       setPreviewRole(simRoleSelect);
-                      notify(`Simulation du rôle « ${ROLE_LABELS[simRoleSelect]} » activée.`, 'info');
+                      notify(
+                        `Simulation du rôle « ${resolveOptionLabel(simRoleSelect, ROLE_LABELS, catalogOptions, 'user_role')} » activée.`,
+                        'info'
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl min-h-[38px]"
                   >
@@ -1468,28 +1760,27 @@ export function AdminDashboardView() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <select
+                          <AdaptiveChoiceField
+                            compact
+                            ariaLabel={`Rôle de ${u.displayName}`}
                             value={u.role}
-                            aria-label={`Rôle de ${u.displayName}`}
-                            onChange={(e) => {
-                              const role = e.target.value as UserRole;
+                            onChange={(val) => {
+                              const role = val as UserRole;
                               void updateUserProfileAdmin(u.uid, { role }).then(() => {
                                 notify(`Rôle mis à jour pour ${u.displayName}`);
                                 void loadAllData();
                               });
                             }}
-                            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
-                          >
-                            {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
-                              <option key={k} value={k}>{lbl}</option>
-                            ))}
-                          </select>
+                            selectClassName="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
+                            options={roleOptions.map((o) => ({ value: o.value, label: o.label }))}
+                          />
 
-                          <select
+                          <AdaptiveChoiceField
+                            compact
+                            ariaLabel={`Agence de ${u.displayName}`}
                             value={u.agencyId || ''}
-                            aria-label={`Agence de ${u.displayName}`}
-                            onChange={(e) => {
-                              const ag = agencies.find((a) => a.id === e.target.value);
+                            onChange={(val) => {
+                              const ag = agencies.find((a) => a.id === val);
                               void updateUserProfileAdmin(u.uid, {
                                 agencyId: ag?.id || '',
                                 agencyName: ag?.name || '',
@@ -1498,13 +1789,12 @@ export function AdminDashboardView() {
                                 void loadAllData();
                               });
                             }}
-                            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
-                          >
-                            <option value="">Aucune agence</option>
-                            {agencies.map((a) => (
-                              <option key={a.id} value={a.id}>{a.city}</option>
-                            ))}
-                          </select>
+                            selectClassName="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[36px]"
+                            options={[
+                              { value: '', label: 'Aucune agence' },
+                              ...agencies.map((a) => ({ value: a.id, label: a.city })),
+                            ]}
+                          />
 
                           <button
                             type="button"
@@ -1600,6 +1890,8 @@ export function AdminDashboardView() {
                   })}
               </div>
             </div>
+
+            {renderCustomCatalogCard('Rôles, Modes & Types personnalisés')}
 
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1944,7 +2236,7 @@ export function AdminDashboardView() {
                     }`}
                   >
                     <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-bold text-base text-slate-900">{v.plateNumber}</span>
@@ -1956,23 +2248,28 @@ export function AdminDashboardView() {
                               {isVehicleActive ? 'Actif' : 'Désactivé'}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-600 mt-0.5">{v.model || v.type} · Capacité {v.capacityKg} kg</div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            {v.model || resolveOptionLabel(v.type, VEHICLE_TYPE_LABELS, catalogOptions, 'vehicle_type')} ·{' '}
+                            {resolveOptionLabel(v.type, VEHICLE_TYPE_LABELS, catalogOptions, 'vehicle_type')} · Capacité {v.capacityKg} kg
+                          </div>
                         </div>
-                        <select
+                        <AdaptiveChoiceField
+                          compact
+                          ariaLabel={`Statut du véhicule ${v.plateNumber}`}
                           value={v.status}
-                          onChange={(e) => {
-                            const st = e.target.value as Vehicle['status'];
+                          onChange={(val) => {
+                            const st = val as Vehicle['status'];
                             void saveVehicle({ ...v, status: st }, false).then(() => {
                               notify(`Véhicule ${v.plateNumber} -> ${st}`);
                               void loadAllData();
                             });
                           }}
-                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white shrink-0"
-                        >
-                          <option value="at_agency">En agence</option>
-                          <option value="in_transit">En transit</option>
-                          <option value="maintenance">Maintenance</option>
-                        </select>
+                          options={[
+                            { value: 'at_agency', label: 'En agence' },
+                            { value: 'in_transit', label: 'En transit' },
+                            { value: 'maintenance', label: 'Maintenance' },
+                          ]}
+                        />
                       </div>
                       <div className="text-xs text-slate-600">
                         Chauffeur : {v.driverName || '—'} ({v.driverPhone || '—'})
@@ -2359,6 +2656,8 @@ export function AdminDashboardView() {
                 })}
               </div>
             </div>
+
+            {renderCustomCatalogCard('Modes de transport, Paiement, Rôles & Véhicules personnalisés')}
           </div>
         )}
 
@@ -2412,24 +2711,46 @@ export function AdminDashboardView() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <select value={repDays} onChange={(e) => setRepDays(Number(e.target.value))} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
-                  <option value={7}>7 derniers jours</option>
-                  <option value={30}>30 derniers jours</option>
-                  <option value={365}>Année en cours</option>
-                </select>
-                <select value={repAgency} onChange={(e) => setRepAgency(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
-                  <option value="all">Toutes agences départ</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
-                <select value={repDest} onChange={(e) => setRepDest(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px]">
-                  <option value="all">Toutes destinations</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Période</label>
+                  <AdaptiveChoiceField
+                    ariaLabel="Période du rapport"
+                    value={String(repDays)}
+                    onChange={(val) => setRepDays(Number(val))}
+                    options={[
+                      { value: '7', label: '7 derniers jours' },
+                      { value: '30', label: '30 derniers jours' },
+                      { value: '365', label: 'Année en cours' },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Agence départ</label>
+                  <AdaptiveChoiceField
+                    ariaLabel="Filtrer par agence de départ"
+                    value={repAgency}
+                    onChange={setRepAgency}
+                    selectClassName="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                    options={[
+                      { value: 'all', label: 'Toutes agences départ' },
+                      ...agencies.map((a) => ({ value: a.id, label: a.name })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Destination</label>
+                  <AdaptiveChoiceField
+                    ariaLabel="Filtrer par destination"
+                    value={repDest}
+                    onChange={setRepDest}
+                    selectClassName="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                    options={[
+                      { value: 'all', label: 'Toutes destinations' },
+                      ...agencies.map((a) => ({ value: a.id, label: a.name })),
+                    ]}
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
@@ -2504,67 +2825,14 @@ export function AdminDashboardView() {
                             )}
                           </div>
 
-                          {/* Quick reactions preserved (buttons + select) */}
+                          {/* Status radio group (4 choices -> radio buttons) */}
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void updateDisputeStatus(
-                                  d.id,
-                                  'en_cours',
-                                  d.resolutionNote || `Pris en charge par ${actorName}`,
-                                  firebaseUser.uid,
-                                  actorName
-                                ).then(() => {
-                                  notify(`Litige ${d.trackingCode} -> En cours`);
-                                  void loadAllData();
-                                });
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg min-h-[34px]"
-                            >
-                              En cours
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void updateDisputeStatus(
-                                  d.id,
-                                  'resolu',
-                                  d.resolutionNote || `Résolu par ${actorName}`,
-                                  firebaseUser.uid,
-                                  actorName
-                                ).then(() => {
-                                  notify(`Litige ${d.trackingCode} -> Résolu`);
-                                  void loadAllData();
-                                });
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 rounded-lg min-h-[34px]"
-                            >
-                              Résolu
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void updateDisputeStatus(
-                                  d.id,
-                                  'rejete',
-                                  d.resolutionNote || `Rejeté par ${actorName}`,
-                                  firebaseUser.uid,
-                                  actorName
-                                ).then(() => {
-                                  notify(`Litige ${d.trackingCode} -> Rejeté`);
-                                  void loadAllData();
-                                });
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-900 rounded-lg min-h-[34px]"
-                            >
-                              Rejeter
-                            </button>
-                            <select
+                            <AdaptiveChoiceField
+                              compact
+                              ariaLabel={`Statut du litige ${d.trackingCode}`}
                               value={d.status}
-                              aria-label={`Statut du litige ${d.trackingCode}`}
-                              onChange={(e) => {
-                                const st = e.target.value as Dispute['status'];
+                              onChange={(val) => {
+                                const st = val as Dispute['status'];
                                 void updateDisputeStatus(
                                   d.id,
                                   st,
@@ -2572,17 +2840,17 @@ export function AdminDashboardView() {
                                   firebaseUser.uid,
                                   actorName
                                 ).then(() => {
-                                  notify(`Litige ${d.id} -> ${st}`);
+                                  notify(`Litige ${d.trackingCode} -> ${st}`);
                                   void loadAllData();
                                 });
                               }}
-                              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-h-[34px]"
-                            >
-                              <option value="ouvert">Ouvert</option>
-                              <option value="en_cours">En cours</option>
-                              <option value="resolu">Résolu</option>
-                              <option value="rejete">Rejeté</option>
-                            </select>
+                              options={[
+                                { value: 'ouvert', label: 'Ouvert' },
+                                { value: 'en_cours', label: 'En cours' },
+                                { value: 'resolu', label: 'Résolu' },
+                                { value: 'rejete', label: 'Rejeté' },
+                              ]}
+                            />
                           </div>
                         </div>
 
@@ -2775,7 +3043,7 @@ export function AdminDashboardView() {
             )}
 
             {/* Manual Override Form with Mandatory Justification & Checkpoint Selection */}
-            {hasPermission(effectiveRole, 'override_status') && (
+            {hasPermission(effectiveRole, 'override_status', catalogOptions) && (
               <form onSubmit={handleManualOverride} className="border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="text-xs font-bold text-slate-900">
                   Nouveau point de contrôle / correction manuelle du statut
@@ -2783,43 +3051,43 @@ export function AdminDashboardView() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">Nouveau statut</label>
-                    <select
+                    <AdaptiveChoiceField
+                      ariaLabel="Nouveau statut du colis"
                       value={overrideStatus}
-                      onChange={(e) => setOverrideStatus(e.target.value as ParcelStatus)}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                    >
-                      {Object.entries(PARCEL_STATUS_META).map(([k, m]) => (
-                        <option key={k} value={k}>{m.label}</option>
-                      ))}
-                    </select>
+                      onChange={(val) => setOverrideStatus(val as ParcelStatus)}
+                      selectClassName="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                      options={Object.entries(PARCEL_STATUS_META).map(([k, m]) => ({
+                        value: k,
+                        label: m.label,
+                      }))}
+                    />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">Point de contrôle</label>
-                    <select
+                    <AdaptiveChoiceField
+                      ariaLabel="Point de contrôle"
                       value={overrideCheckpointMode}
-                      onChange={(e) => setOverrideCheckpointMode(e.target.value)}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                    >
-                      <option value="__agency__">Choisir une agence</option>
-                      {checkpoints.map((cp) => (
-                        <option key={cp.id} value={cp.id}>
-                          Point #{cp.order} : {cp.name} ({cp.city})
-                        </option>
-                      ))}
-                      <option value="__custom__">+ Saisir un point de contrôle libre</option>
-                    </select>
+                      onChange={setOverrideCheckpointMode}
+                      selectClassName="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                      options={[
+                        { value: '__agency__', label: 'Choisir une agence' },
+                        ...checkpoints.map((cp) => ({
+                          value: cp.id,
+                          label: `Point #${cp.order} : ${cp.name} (${cp.city})`,
+                        })),
+                        { value: '__custom__', label: '+ Saisir un point de contrôle libre' },
+                      ]}
+                    />
                   </div>
                 </div>
                 {overrideCheckpointMode === '__agency__' && (
-                  <select
+                  <AdaptiveChoiceField
+                    ariaLabel="Agence du point de contrôle"
                     value={overrideAgencyId}
-                    onChange={(e) => setOverrideAgencyId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                  >
-                    {agencies.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
+                    onChange={setOverrideAgencyId}
+                    selectClassName="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                    options={agencies.map((a) => ({ value: a.id, label: a.name }))}
+                  />
                 )}
                 {overrideCheckpointMode === '__custom__' && (
                   <input
@@ -2859,7 +3127,7 @@ export function AdminDashboardView() {
                       <Archive className="w-3.5 h-3.5" />
                       Archiver
                     </button>
-                    {hasPermission(effectiveRole, 'delete_parcel') && (
+                    {hasPermission(effectiveRole, 'delete_parcel', catalogOptions) && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2947,30 +3215,46 @@ export function AdminDashboardView() {
             </div>
 
             <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-              <div>
+              <div className={agencies.length <= 4 ? 'sm:col-span-3' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence départ</label>
-                <select value={cOrigin} onChange={(e) => setCOrigin(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {agencies.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence départ"
+                  value={cOrigin}
+                  onChange={setCOrigin}
+                  options={agencies.map((a) => ({ value: a.id, label: a.name }))}
+                />
               </div>
-              <div>
+              <div className={agencies.length <= 4 ? 'sm:col-span-3' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence destination</label>
-                <select value={cDest} onChange={(e) => setCDest(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {agencies.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence destination"
+                  value={cDest}
+                  onChange={setCDest}
+                  options={agencies.map((a) => ({ value: a.id, label: a.name }))}
+                />
               </div>
-              <div>
+              <div
+                className={
+                  vehicles.filter((v) => v.isActive !== false || v.id === cVehicleId).length <= 3
+                    ? 'sm:col-span-3'
+                    : ''
+                }
+              >
                 <label className="block text-xs font-medium text-slate-700 mb-1">Véhicule affecté</label>
-                <select value={cVehicleId} onChange={(e) => setCVehicleId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  <option value="">Non affecté</option>
-                  {vehicles
-                    .filter((v) => v.isActive !== false || v.id === cVehicleId)
-                    .map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.plateNumber} ({v.driverName})
-                      </option>
-                    ))}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Véhicule affecté"
+                  value={cVehicleId}
+                  onChange={setCVehicleId}
+                  options={[
+                    { value: '', label: 'Non affecté' },
+                    ...vehicles
+                      .filter((v) => v.isActive !== false || v.id === cVehicleId)
+                      .map((v) => ({
+                        value: v.id,
+                        label: `${v.plateNumber}${v.driverName ? ` (${v.driverName})` : ''}`,
+                      })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet expéditeur</label>
@@ -3016,23 +3300,120 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Valeur déclarée (MGA)</label>
                 <input type="number" min={0} step={10000} value={cDeclared} onChange={(e) => setCDeclared(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
-                <select value={cMode} onChange={(e) => setCMode(e.target.value as TransportMode)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
-                </select>
+              <div className="sm:col-span-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">Mode de transport</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineModeAdd((v) => !v)}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    {showInlineModeAdd ? 'Fermer' : '+ Nouveau mode de transport'}
+                  </button>
+                </div>
+                <AdaptiveChoiceField
+                  ariaLabel="Mode de transport"
+                  value={cMode}
+                  onChange={(val) => setCMode(val as TransportMode)}
+                  options={transportModeOptions.map((o) => ({ value: o.value, label: o.label }))}
+                />
+                {showInlineModeAdd && (
+                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
+                    <input
+                      value={inlineModeLabel}
+                      onChange={(e) => setInlineModeLabel(e.target.value)}
+                      placeholder="Ex. Maritime / Express Nuit"
+                      className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.2}
+                      max={10}
+                      value={inlineModeMultiplier}
+                      onChange={(e) => setInlineModeMultiplier(Number(e.target.value))}
+                      title="Coefficient tarifaire"
+                      className="w-20 px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!inlineModeLabel.trim()) return;
+                        const saved = await saveCatalogOption({
+                          category: 'transport_mode',
+                          label: inlineModeLabel.trim(),
+                          multiplier: inlineModeMultiplier,
+                        });
+                        await refreshCatalogOptions();
+                        setCMode(saved.code);
+                        setInlineModeLabel('');
+                        setShowInlineModeAdd(false);
+                        notify(`Mode « ${saved.label} » ajouté.`);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
+                    >
+                      Ajouter
+                    </button>
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de paiement</label>
-                <select value={cPayMethod} onChange={(e) => setCPayMethod(e.target.value as PaymentMethod)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
-                </select>
+              <div className="sm:col-span-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">Mode de paiement</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlinePayAdd((v) => !v)}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    {showInlinePayAdd ? 'Fermer' : '+ Nouveau mode de paiement'}
+                  </button>
+                </div>
+                <AdaptiveChoiceField
+                  ariaLabel="Mode de paiement"
+                  value={cPayMethod}
+                  onChange={(val) => setCPayMethod(val as PaymentMethod)}
+                  options={paymentMethodOptions.map((o) => ({ value: o.value, label: o.label }))}
+                />
+                {showInlinePayAdd && (
+                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
+                    <input
+                      value={inlinePayLabel}
+                      onChange={(e) => setInlinePayLabel(e.target.value)}
+                      placeholder="Ex. Virement BNI / Chèque"
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!inlinePayLabel.trim()) return;
+                        const saved = await saveCatalogOption({
+                          category: 'payment_method',
+                          label: inlinePayLabel.trim(),
+                        });
+                        await refreshCatalogOptions();
+                        setCPayMethod(saved.code);
+                        setInlinePayLabel('');
+                        setShowInlinePayAdd(false);
+                        notify(`Paiement « ${saved.label} » ajouté.`);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
+                    >
+                      Ajouter
+                    </button>
+                  </div>
+                )}
               </div>
-              <div>
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Statut paiement</label>
-                <select value={cPayStatus} onChange={(e) => setCPayStatus(e.target.value as PaymentStatus)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Statut du paiement"
+                  value={cPayStatus}
+                  onChange={(val) => setCPayStatus(val as PaymentStatus)}
+                  options={Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => ({
+                    value: k,
+                    label: lbl,
+                  }))}
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Commentaires internes</label>
@@ -3165,14 +3546,51 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Modèle</label>
                 <input value={newVehicleModel} onChange={(e) => setNewVehicleModel(e.target.value)} placeholder="ex. Sprinter 4x4" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Type</label>
-                <select value={newVehicleType} onChange={(e) => setNewVehicleType(e.target.value as Vehicle['type'])} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  <option value="fourgon">Fourgon</option>
-                  <option value="camion">Camion</option>
-                  <option value="taxi_brousse">Taxi-brousse partenaire</option>
-                  <option value="moto">Moto livraison</option>
-                </select>
+              <div className="sm:col-span-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">Type de véhicule</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineVehTypeAdd((v) => !v)}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    {showInlineVehTypeAdd ? 'Fermer' : '+ Nouveau type'}
+                  </button>
+                </div>
+                <AdaptiveChoiceField
+                  ariaLabel="Type de véhicule"
+                  value={newVehicleType}
+                  onChange={(val) => setNewVehicleType(val as Vehicle['type'])}
+                  options={vehicleTypeOptions.map((o) => ({ value: o.value, label: o.label }))}
+                />
+                {showInlineVehTypeAdd && (
+                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
+                    <input
+                      value={inlineVehTypeLabel}
+                      onChange={(e) => setInlineVehTypeLabel(e.target.value)}
+                      placeholder="Ex. Camion frigorifique / Vedette"
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!inlineVehTypeLabel.trim()) return;
+                        const saved = await saveCatalogOption({
+                          category: 'vehicle_type',
+                          label: inlineVehTypeLabel.trim(),
+                        });
+                        await refreshCatalogOptions();
+                        setNewVehicleType(saved.code);
+                        setInlineVehTypeLabel('');
+                        setShowInlineVehTypeAdd(false);
+                        notify(`Type « ${saved.label} » ajouté.`);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
+                    >
+                      Ajouter
+                    </button>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Capacité (kg)</label>
@@ -3294,21 +3712,23 @@ export function AdminDashboardView() {
             </div>
 
             <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              <div>
+              <div className={agencies.length <= 4 ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence de départ</label>
-                <select value={tfOrigin} onChange={(e) => setTfOrigin(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence de départ"
+                  value={tfOrigin}
+                  onChange={setTfOrigin}
+                  options={agencies.map((a) => ({ value: a.id, label: a.name }))}
+                />
               </div>
-              <div>
+              <div className={agencies.length <= 4 ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence de destination</label>
-                <select value={tfDest} onChange={(e) => setTfDest(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence de destination"
+                  value={tfDest}
+                  onChange={setTfDest}
+                  options={agencies.map((a) => ({ value: a.id, label: a.name }))}
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Libellé de la grille (ex. Antananarivo → Mananara Spécial Fret)</label>
@@ -3596,22 +4016,98 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Matricule / Badge</label>
                 <input value={agBadgeNumber} onChange={(e) => setAgBadgeNumber(e.target.value)} placeholder="Ex. AGT-TC-04" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Rôle</label>
-                <select value={agRole} onChange={(e) => setAgRole(e.target.value as UserRole)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  {Object.entries(ROLE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>{lbl}</option>
-                  ))}
-                </select>
+              <div className="sm:col-span-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">Rôle</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineRoleAdd((v) => !v)}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    {showInlineRoleAdd ? 'Fermer' : '+ Nouveau rôle personnalisé'}
+                  </button>
+                </div>
+                <AdaptiveChoiceField
+                  ariaLabel="Rôle du membre"
+                  value={agRole}
+                  onChange={(val) => setAgRole(val as UserRole)}
+                  options={roleOptions.map((o) => ({ value: o.value, label: o.label }))}
+                />
+                {showInlineRoleAdd && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        value={inlineRoleLabel}
+                        onChange={(e) => setInlineRoleLabel(e.target.value)}
+                        placeholder="Nom du nouveau rôle (ex. Superviseur Nuit)"
+                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-h-[36px]"
+                      />
+                      <AdaptiveChoiceField
+                        ariaLabel="Modèle de base du nouveau rôle"
+                        value={inlineRoleBase}
+                        onChange={(val) => {
+                          setInlineRoleBase(val);
+                          setInlineRolePerms(ROLE_PERMISSIONS[val] || ROLE_PERMISSIONS.agent);
+                        }}
+                        selectClassName="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-h-[36px]"
+                        options={[
+                          { value: 'agent', label: 'Base : Agent terrain' },
+                          { value: 'driver', label: 'Base : Chauffeur' },
+                          { value: 'courier', label: 'Base : Livreur' },
+                          { value: 'agency_manager', label: 'Base : Responsable agence' },
+                          { value: 'admin', label: 'Base : Administrateur' },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-700 mb-1">
+                        Permissions (cases à cocher)
+                      </div>
+                      <AdaptiveChoiceField
+                        multiple
+                        compact
+                        ariaLabel="Permissions du rôle personnalisé"
+                        values={inlineRolePerms}
+                        onChange={(vals) => setInlineRolePerms(vals as Permission[])}
+                        options={Object.entries(PERMISSION_LABELS).map(([value, label]) => ({ value, label }))}
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!inlineRoleLabel.trim()) return;
+                          const saved = await saveCatalogOption({
+                            category: 'user_role',
+                            label: inlineRoleLabel.trim(),
+                            baseTemplate: inlineRoleBase,
+                            permissions: inlineRolePerms,
+                          });
+                          await refreshCatalogOptions();
+                          setAgRole(saved.code);
+                          setInlineRoleLabel('');
+                          setShowInlineRoleAdd(false);
+                          notify(`Rôle « ${saved.label} » créé et sélectionné.`);
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
+                      >
+                        Créer le rôle
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div>
+              <div className={agencies.length <= 3 ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence rattachée</label>
-                <select value={agAgencyId} onChange={(e) => setAgAgencyId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  <option value="">Aucune</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence rattachée"
+                  value={agAgencyId}
+                  onChange={setAgAgencyId}
+                  options={[
+                    { value: '', label: 'Aucune' },
+                    ...agencies.map((a) => ({ value: a.id, label: a.name })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Poste / Fonction</label>
@@ -3621,13 +4117,18 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN validation</label>
                 <input value={agPinCode} onChange={(e) => setAgPinCode(e.target.value)} placeholder="4 à 8 chiffres" maxLength={12} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Statut du compte</label>
-                <select value={agStatus} onChange={(e) => setAgStatus(e.target.value as UserProfile['status'])} className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]">
-                  <option value="active">Activé (opérationnel)</option>
-                  <option value="inactive">Désactivé</option>
-                  <option value="blocked">Bloqué (sécurité)</option>
-                </select>
+                <AdaptiveChoiceField
+                  ariaLabel="Statut du compte"
+                  value={agStatus}
+                  onChange={(val) => setAgStatus(val as UserProfile['status'])}
+                  options={[
+                    { value: 'active', label: 'Activé (opérationnel)' },
+                    { value: 'inactive', label: 'Désactivé' },
+                    { value: 'blocked', label: 'Bloqué (sécurité)' },
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Adresse / Secteur</label>
@@ -4023,16 +4524,15 @@ export function AdminDashboardView() {
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence associée (optionnel)</label>
-                <select
+                <AdaptiveChoiceField
+                  ariaLabel="Agence associée au point de contrôle"
                   value={cpAgencyId}
-                  onChange={(e) => setCpAgencyId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
-                >
-                  <option value="">Point de passage indépendant</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                  onChange={setCpAgencyId}
+                  options={[
+                    { value: '', label: 'Point de passage indépendant' },
+                    ...agencies.map((a) => ({ value: a.id, label: a.name })),
+                  ]}
+                />
               </div>
               <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700 pt-1">
                 <input
@@ -4076,10 +4576,13 @@ export function AdminDashboardView() {
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900">Vider toutes les données enregistrées ?</h3>
+                <h3 className="text-base font-bold text-slate-900">Vider les données affichées sur le site ?</h3>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Cette action supprime définitivement tous les colis, agences, véhicules, clients, tarifs, points de contrôle, litiges et journaux d&apos;activité actuellement stockés dans votre base de données. Votre compte Super Administrateur et les liens d&apos;accès spéciaux sont conservés.
+                  Cette action supprime uniquement les données affichées sur le site (colis, agences, véhicules, clients, tarifs, points de contrôle, litiges et journaux d&apos;activité).
                 </p>
+                <div className="mt-2.5 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 leading-relaxed">
+                  <span className="font-semibold">Protection Firebase active :</span> la copie enregistrée dans le second stockage protégé (<span className="font-mono">vaultArchive</span>) reste intacte et ne peut jamais être supprimée.
+                </div>
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 pt-2">
@@ -4101,14 +4604,220 @@ export function AdminDashboardView() {
                     setShowPurgeConfirm(false);
                     setSelectedParcel(null);
                     await loadAllData();
-                    notify(`Base nettoyée (${deleted} éléments supprimés).`, 'info');
+                    notify(
+                      `Affichage du site vidé (${deleted} éléments supprimés). Copie protégée conservée dans le coffre-fort.`,
+                      'info'
+                    );
                   } finally {
                     setPurgingData(false);
                   }
                 }}
                 className="px-4 py-2 bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-semibold rounded-xl min-h-[40px]"
               >
-                {purgingData ? 'Suppression en cours...' : 'Confirmer la remise à zéro'}
+                {purgingData ? 'Suppression en cours...' : 'Vider l’affichage du site'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Read-Only Protected Vault Viewer Modal */}
+      {showVaultModal && effectiveRole === 'super_admin' && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 bg-emerald-50 text-emerald-700 rounded-xl shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 truncate">
+                    Coffre-fort protégé Firebase (lecture seule)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Double sauvegarde immuable · Aucune suppression ou modification possible
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVaultModal(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="text-xs font-medium text-slate-700">Filtrer :</label>
+                <AdaptiveChoiceField
+                  compact
+                  ariaLabel="Filtrer le coffre-fort"
+                  value={vaultFilter}
+                  onChange={(val) => setVaultFilter(val as 'all' | VaultEntityType)}
+                  selectClassName="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl min-h-[36px]"
+                  options={[
+                    { value: 'all', label: `Tous les types (${vaultRecords.length})` },
+                    { value: 'parcel', label: 'Colis' },
+                    { value: 'parcel_event', label: 'Mouvements / Scans' },
+                    { value: 'photo_batch', label: 'Photos enregistrées' },
+                    { value: 'customer', label: 'Clients' },
+                    { value: 'agency', label: 'Agences' },
+                    { value: 'vehicle', label: 'Véhicules' },
+                    { value: 'checkpoint', label: 'Points de contrôle' },
+                    { value: 'tariff', label: 'Tarifs' },
+                    { value: 'user', label: 'Agents & Membres' },
+                    { value: 'catalog_option', label: 'Modes & Rôles personnalisés' },
+                    { value: 'portal_access', label: 'Liens portails' },
+                    { value: 'dispute', label: 'Litiges' },
+                  ]}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadVaultRecords()}
+                disabled={loadingVault}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-xl hover:bg-slate-100 min-h-[36px]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingVault ? 'animate-spin' : ''}`} />
+                Actualiser
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 space-y-2.5">
+              {loadingVault && vaultRecords.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  Chargement du stockage protégé...
+                </div>
+              ) : (
+                (() => {
+                  const filtered = vaultRecords.filter((r) =>
+                    vaultFilter === 'all' ? true : r.entityType === vaultFilter
+                  );
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="py-12 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                        Aucun enregistrement dans cette catégorie pour le moment.
+                      </div>
+                    );
+                  }
+                  return filtered.map((rec) => {
+                    const isExpanded = vaultExpandedId === rec.id;
+                    const recPhotos = vaultPhotosByRecord[rec.id] || [];
+                    const timestampLabel =
+                      typeof rec.payload?.copieDateHeure === 'string' && rec.payload.copieDateHeure
+                        ? rec.payload.copieDateHeure
+                        : formatDateTimeWithSeconds(rec.recordedAt);
+                    const opBadgeClass =
+                      rec.operation === 'update'
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : rec.operation === 'create'
+                        ? 'bg-slate-100 text-slate-700 border border-slate-200'
+                        : 'bg-blue-50 text-blue-800 border border-blue-200';
+                    const opLabel =
+                      rec.operation === 'update'
+                        ? 'Copie modifiée'
+                        : rec.operation === 'create'
+                        ? 'Création'
+                        : 'Instantané';
+                    return (
+                      <div
+                        key={rec.id}
+                        className="border border-slate-200 rounded-xl bg-white overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void toggleVaultRecordDetails(rec)}
+                          className="w-full px-4 py-3 text-left flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md uppercase">
+                                {rec.entityType}
+                              </span>
+                              <span className={`px-2 py-0.5 text-[11px] font-semibold rounded-md ${opBadgeClass}`}>
+                                {opLabel}
+                              </span>
+                              <span className="text-xs font-mono font-semibold text-slate-900">
+                                {rec.entityId}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-700 truncate">
+                              {rec.summary || 'Copie archivée'}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-[11px] font-mono font-semibold text-slate-700 tabular-nums">
+                              {timestampLabel}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {rec.actorName || rec.actorUid}
+                            </div>
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50 space-y-3">
+                            {rec.entityType === 'photo_batch' && (
+                              <div className="space-y-2">
+                                <div className="text-xs font-semibold text-slate-800">
+                                  Photos sauvegardées ({recPhotos.length})
+                                </div>
+                                {loadingVaultPhotosId === rec.id ? (
+                                  <div className="text-xs text-slate-500">Chargement des photos...</div>
+                                ) : recPhotos.length > 0 ? (
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                    {recPhotos.map((ph) => (
+                                      <a
+                                        key={ph.id}
+                                        href={ph.dataUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="block border border-slate-200 rounded-lg overflow-hidden bg-white"
+                                      >
+                                        <img
+                                          src={ph.dataUrl}
+                                          alt={ph.fileName || 'Photo archivée'}
+                                          className="w-full h-24 object-cover"
+                                        />
+                                        <div className="px-2 py-1 text-[10px] text-slate-600 truncate">
+                                          {ph.fileName || ph.id}
+                                        </div>
+                                      </a>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="text-xs text-slate-500">Aucune photo trouvée.</div>
+                                )}
+                              </div>
+                            )}
+                            <div>
+                              <div className="text-[11px] font-semibold text-slate-600 mb-1">
+                                Données brutes sauvegardées ({rec.id})
+                              </div>
+                              <pre className="p-3 bg-slate-900 text-slate-100 rounded-xl text-[11px] font-mono overflow-x-auto max-h-56">
+                                {JSON.stringify(rec.payload, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()
+              )}
+            </div>
+
+            <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600 shrink-0">
+              <span>Stockage protégé · Lecture seule (suppression bloquée)</span>
+              <button
+                type="button"
+                onClick={() => setShowVaultModal(false)}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl min-h-[38px]"
+              >
+                Fermer
               </button>
             </div>
           </div>

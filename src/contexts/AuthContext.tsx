@@ -9,8 +9,13 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from '../lib/firebase';
-import { ensureDefaultPortalAccess, fetchPortalAccess } from '../services/logisticsService';
-import { UserProfile, UserRole } from '../types/logistics';
+import {
+  ensureDefaultPortalAccess,
+  fetchCatalogOptions,
+  fetchPortalAccess,
+  recordToVault,
+} from '../services/logisticsService';
+import { CatalogOption, UserProfile, UserRole } from '../types/logistics';
 
 const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'honoramyo01@gmail.com';
 
@@ -47,6 +52,8 @@ interface AuthContextValue {
   signInLoading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  catalogOptions: CatalogOption[];
+  refreshCatalogOptions: () => Promise<void>;
   authError: string | null;
   clearAuthError: () => void;
 }
@@ -106,7 +113,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [previewAgencyId, setPreviewAgencyId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [catalogOptions, setCatalogOptions] = useState<CatalogOption[]>([]);
   const [{ mode: portalMode, portalKey }, setPortalState] = useState(() => detectPortalFromLocation());
+
+  const refreshCatalogOptions = async () => {
+    try {
+      const opts = await fetchCatalogOptions();
+      setCatalogOptions(opts);
+    } catch {
+      // ignore initial catalog load errors
+    }
+  };
 
   const syncUserProfile = async (user: User, activePortalKey: 'agent-rn5' | 'admin-rn5' | null = portalKey) => {
     const userRef = doc(db, 'users', user.uid);
@@ -151,6 +168,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         await setDoc(userRef, newProfile);
         setProfile({ ...newProfile, createdAt: new Date(), updatedAt: new Date() });
+        void recordToVault('user', user.uid, 'create', newProfile as unknown as Record<string, unknown>, {
+          actorUid: user.uid,
+          actorName: newProfile.displayName,
+          summary: `${newProfile.displayName} (${assignedRole})`,
+        });
       } else {
         const existing = snap.data() as UserProfile;
         if (isBootstrapSuper && existing.role !== 'super_admin') {
@@ -181,6 +203,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             agencyName: existing.agencyName || '',
             lastDevice: device,
           });
+          void recordToVault('user', user.uid, 'update', { uid: user.uid, role: resolvedPortalRole, portalKey: activePortalKey }, {
+            actorUid: user.uid,
+            actorName: existing.displayName,
+            summary: `${existing.displayName} -> ${resolvedPortalRole}`,
+          });
         } else {
           await updateDoc(userRef, {
             lastDevice: device,
@@ -205,6 +232,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    void refreshCatalogOptions();
     void getRedirectResult(auth).catch((err) => {
       setAuthError(getReadableAuthError(err));
     });
@@ -304,6 +332,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signInLoading,
         signOut,
         refreshProfile,
+        catalogOptions,
+        refreshCatalogOptions,
         authError,
         clearAuthError: () => setAuthError(null),
       }}

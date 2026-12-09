@@ -13,6 +13,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
 import { CorridorMapSvg } from '../components/CorridorMapSvg';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
@@ -44,9 +45,11 @@ import {
   TrackingPublic,
   TrackingPublicEvent,
   TransportMode,
+  buildMergedOptionList,
   calculateTariffPrice,
   formatDateTime,
   formatMGA,
+  resolveOptionLabel,
 } from '../types/logistics';
 
 interface PublicTrackingViewProps {
@@ -54,7 +57,7 @@ interface PublicTrackingViewProps {
 }
 
 export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewProps) {
-  const { firebaseUser, profile, effectiveRole, signInWithGoogle } = useAuth();
+  const { firebaseUser, profile, effectiveRole, catalogOptions, signInWithGoogle } = useAuth();
   const { pushNotification } = useNotification();
   const [subTab, setSubTab] = useState<'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels'>('track');
   const [codeInput, setCodeInput] = useState(initialTrackingCode || '');
@@ -170,6 +173,16 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     void performLookup(codeInput);
   };
 
+  const transportModeOptions = useMemo(
+    () => buildMergedOptionList(TRANSPORT_MODE_LABELS, catalogOptions, 'transport_mode'),
+    [catalogOptions]
+  );
+
+  const paymentMethodOptions = useMemo(
+    () => buildMergedOptionList(PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method'),
+    [catalogOptions]
+  );
+
   const activeTariff = useMemo(
     () =>
       tariffs.find((t) => t.originAgencyId === estOrigin && t.destinationAgencyId === estDest) ||
@@ -177,9 +190,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     [tariffs, estOrigin, estDest]
   );
 
+  const estCustomMult = useMemo(
+    () => transportModeOptions.find((m) => m.value === estMode)?.option?.multiplier,
+    [transportModeOptions, estMode]
+  );
+
   const estimatedPrice = useMemo(
-    () => calculateTariffPrice(activeTariff, estWeight, estDims, estMode, estFragile, estValue),
-    [activeTariff, estWeight, estDims, estMode, estFragile, estValue]
+    () => calculateTariffPrice(activeTariff, estWeight, estDims, estMode, estFragile, estValue, estCustomMult),
+    [activeTariff, estWeight, estDims, estMode, estFragile, estValue, estCustomMult]
   );
 
   const reqTariff = useMemo(
@@ -189,9 +207,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     [tariffs, reqOriginId, reqDestId]
   );
 
+  const reqCustomMult = useMemo(
+    () => transportModeOptions.find((m) => m.value === reqMode)?.option?.multiplier,
+    [transportModeOptions, reqMode]
+  );
+
   const reqEstimatedPrice = useMemo(
-    () => calculateTariffPrice(reqTariff, reqWeight, '35x25x20', reqMode, reqFragile, 0),
-    [reqTariff, reqWeight, reqMode, reqFragile]
+    () => calculateTariffPrice(reqTariff, reqWeight, '35x25x20', reqMode, reqFragile, 0, reqCustomMult),
+    [reqTariff, reqWeight, reqMode, reqFragile, reqCustomMult]
   );
 
   const handleCreateClientRequest = async (e: React.FormEvent) => {
@@ -473,7 +496,9 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 <div>
                   <div className="text-xs text-slate-500">Mode d&apos;acheminement</div>
                   <div className="font-semibold text-slate-900 mt-0.5">
-                    {tracking.transportMode ? TRANSPORT_MODE_LABELS[tracking.transportMode] : 'Standard'}
+                    {tracking.transportMode
+                      ? resolveOptionLabel(tracking.transportMode, TRANSPORT_MODE_LABELS, catalogOptions, 'transport_mode')
+                      : 'Standard'}
                   </div>
                 </div>
                 <div>
@@ -496,17 +521,18 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                   <h3 className="text-sm font-bold text-slate-900">Ouvrir une réclamation pour {tracking.trackingCode}</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Motif</label>
-                      <select
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">Motif</label>
+                      <AdaptiveChoiceField
+                        ariaLabel="Motif de la réclamation"
                         value={disputeReason}
-                        onChange={(e) => setDisputeReason(e.target.value)}
-                        className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[44px]"
-                      >
-                        <option>Retard anormal sur le trajet</option>
-                        <option>Colis endommagé</option>
-                        <option>Erreur de destination</option>
-                        <option>Colis introuvable</option>
-                      </select>
+                        onChange={setDisputeReason}
+                        options={[
+                          { value: 'Retard anormal sur le trajet', label: 'Retard anormal sur le trajet' },
+                          { value: 'Colis endommagé', label: 'Colis endommagé' },
+                          { value: 'Erreur de destination', label: 'Erreur de destination' },
+                          { value: 'Colis introuvable', label: 'Colis introuvable' },
+                        ]}
+                      />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">Votre téléphone</label>
@@ -719,30 +745,32 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de départ</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Agence de départ</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence de départ"
                   value={estOrigin}
-                  onChange={(e) => setEstOrigin(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                >
-                  {agencies.length === 0 && <option value="">Aucune agence configurée</option>}
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                  onChange={setEstOrigin}
+                  options={
+                    agencies.length === 0
+                      ? [{ value: '', label: 'Aucune agence configurée' }]
+                      : agencies.map((a) => ({ value: a.id, label: a.name }))
+                  }
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Agence de destination</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Agence de destination</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence de destination"
                   value={estDest}
-                  onChange={(e) => setEstDest(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                >
-                  {agencies.length === 0 && <option value="">Aucune agence configurée</option>}
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                  onChange={setEstDest}
+                  options={
+                    agencies.length === 0
+                      ? [{ value: '', label: 'Aucune agence configurée' }]
+                      : agencies.map((a) => ({ value: a.id, label: a.name }))
+                  }
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Poids total (kg)</label>
@@ -766,16 +794,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Mode de transport</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Mode de transport"
                   value={estMode}
-                  onChange={(e) => setEstMode(e.target.value as TransportMode)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                >
-                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>{lbl}</option>
-                  ))}
-                </select>
+                  onChange={(v) => setEstMode(v as TransportMode)}
+                  options={transportModeOptions.map((m) => ({ value: m.value, label: m.label }))}
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Valeur déclarée (assurance MGA)</label>
@@ -1020,40 +1046,42 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
 
             <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Agence départ</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Agence départ</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence départ"
                   value={reqOriginId}
-                  onChange={(e) => setReqOriginId(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
-                >
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                  onChange={setReqOriginId}
+                  options={
+                    agencies.length === 0
+                      ? [{ value: '', label: 'Aucune agence configurée' }]
+                      : agencies.map((a) => ({ value: a.id, label: a.name }))
+                  }
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Agence destination</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Agence destination</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Agence destination"
                   value={reqDestId}
-                  onChange={(e) => setReqDestId(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
-                >
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                  onChange={setReqDestId}
+                  options={
+                    agencies.length === 0
+                      ? [{ value: '', label: 'Aucune agence configurée' }]
+                      : agencies.map((a) => ({ value: a.id, label: a.name }))
+                  }
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Mode de transport</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Mode de transport"
                   value={reqMode}
-                  onChange={(e) => setReqMode(e.target.value as TransportMode)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
-                >
-                  {Object.entries(TRANSPORT_MODE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>{lbl}</option>
-                  ))}
-                </select>
+                  onChange={(v) => setReqMode(v as TransportMode)}
+                  options={transportModeOptions.map((m) => ({ value: m.value, label: m.label }))}
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Nom expéditeur</label>
@@ -1127,16 +1155,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Paiement souhaité</label>
-                <select
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Paiement souhaité</label>
+                <AdaptiveChoiceField
+                  ariaLabel="Paiement souhaité"
                   value={reqPayMethod}
-                  onChange={(e) => setReqPayMethod(e.target.value as PaymentMethod)}
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
-                >
-                  {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>{lbl}</option>
-                  ))}
-                </select>
+                  onChange={(v) => setReqPayMethod(v as PaymentMethod)}
+                  options={paymentMethodOptions.map((m) => ({ value: m.value, label: m.label }))}
+                  selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Adresse de livraison ou point de retrait</label>

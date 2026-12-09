@@ -11,7 +11,10 @@
         "phone": { "type": "string", "maxLength": 40 },
         "role": {
           "type": "string",
-          "enum": ["super_admin", "admin", "agency_manager", "agent", "driver", "courier", "client", "recipient"]
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Rôle intégré ou personnalisé configuré par l'administration."
         },
         "agencyId": { "type": "string", "maxLength": 64 },
         "agencyName": { "type": "string", "maxLength": 120 },
@@ -121,7 +124,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "plateNumber": { "type": "string", "minLength": 2, "maxLength": 32 },
         "model": { "type": "string", "maxLength": 100 },
-        "type": { "type": "string", "enum": ["camion", "fourgon", "taxi_brousse", "moto"] },
+        "type": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "capacityKg": { "type": "number" },
         "driverUid": { "type": "string", "maxLength": 128 },
         "driverName": { "type": "string", "maxLength": 120 },
@@ -181,9 +184,9 @@
         "dimensions": { "type": "string", "maxLength": 64 },
         "declaredValueMGA": { "type": "number" },
         "fragile": { "type": "boolean" },
-        "transportMode": { "type": "string", "enum": ["standard", "express", "fret"] },
+        "transportMode": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "priceMGA": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["especes", "mvola", "orange_money", "airtel_money", "a_la_livraison"] },
+        "paymentMethod": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "paymentStatus": { "type": "string", "enum": ["paye", "non_paye", "partiel"] },
         "receiptNumber": { "type": "string", "maxLength": 64 },
         "status": {
@@ -344,6 +347,45 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "dataUrl", "uploadedByUid", "createdAt"]
+    },
+    "VaultArchiveRecord": {
+      "title": "VaultArchiveRecord",
+      "description": "Copie protégée et immuable enregistrée automatiquement en double stockage sur Firebase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": {
+          "type": "string",
+          "enum": ["parcel", "parcel_event", "agency", "tariff", "vehicle", "customer", "user", "dispute", "checkpoint", "activity_log", "photo_batch", "catalog_option", "portal_access"]
+        },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "operation": { "type": "string", "enum": ["create", "update", "snapshot"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 240 },
+        "payload": { "type": "object" },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityType", "entityId", "operation", "actorUid", "payload", "recordedAt"]
+    },
+    "CatalogOption": {
+      "title": "CatalogOption",
+      "description": "Option personnalisée ajoutée par l'administration (mode de transport, paiement, rôle, type de véhicule).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["transport_mode", "payment_method", "user_role", "vehicle_type"] },
+        "code": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 200 },
+        "baseTemplate": { "type": "string", "maxLength": 64 },
+        "multiplier": { "type": "number" },
+        "permissions": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "code", "label", "isActive", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -426,6 +468,18 @@
     "/parcels/{parcelId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/EntityPhoto" },
       "description": "Photos illimitées associées à un colis."
+    },
+    "/vaultArchive/{recordId}": {
+      "schema": { "$ref": "#/entities/VaultArchiveRecord" },
+      "description": "Stockage protégé (coffre-fort immuable) conservant toutes les données enregistrées même après suppression côté site."
+    },
+    "/vaultArchive/{recordId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos archivées dans le stockage protégé Firebase."
+    },
+    "/catalogOptions/{optionId}": {
+      "schema": { "$ref": "#/entities/CatalogOption" },
+      "description": "Modes personnalisés créés par l'administration (transport, paiement, rôle, type de véhicule)."
     }
   }
 }

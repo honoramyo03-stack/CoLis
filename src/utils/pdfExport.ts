@@ -379,7 +379,7 @@ export async function downloadParcelLabelPdf(parcel: Parcel): Promise<void> {
   );
   doc.text(
     cleanPdfText(
-      `Tarif : ${formatMGA(parcel.priceMGA)} · ${PAYMENT_METHOD_LABELS[parcel.paymentMethod]} (${PAYMENT_STATUS_LABELS[parcel.paymentStatus]})`
+      `Tarif : ${formatMGA(parcel.priceMGA)} · ${PAYMENT_METHOD_LABELS[parcel.paymentMethod] || parcel.paymentMethod} (${PAYMENT_STATUS_LABELS[parcel.paymentStatus]})`
     ),
     margin + 6,
     y + 66

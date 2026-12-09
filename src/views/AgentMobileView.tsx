@@ -8,6 +8,7 @@ import {
   Search,
   Truck,
 } from 'lucide-react';
+import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { QrScannerModal } from '../components/QrScannerModal';
@@ -38,11 +39,12 @@ import {
   formatMGA,
   hasPermission,
   isStaffRole,
+  resolveOptionLabel,
 } from '../types/logistics';
 import { compressImageFile } from '../utils/imageCompress';
 
 export function AgentMobileView() {
-  const { firebaseUser, profile, effectiveRole, effectiveAgencyId, signInWithGoogle, signInLoading, authError } = useAuth();
+  const { firebaseUser, profile, effectiveRole, effectiveAgencyId, catalogOptions, signInWithGoogle, signInLoading, authError } = useAuth();
   const { pushNotification } = useNotification();
   const [agencies, setAgencies] = useState<Agency[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -69,7 +71,7 @@ export function AgentMobileView() {
   const [savingUpdate, setSavingUpdate] = useState(false);
 
   const todayDateKey = useMemo(() => getTodayDateKey(), []);
-  const staffAllowed = isStaffRole(effectiveRole) && hasPermission(effectiveRole, 'agent_scan');
+  const staffAllowed = isStaffRole(effectiveRole) && hasPermission(effectiveRole, 'agent_scan', catalogOptions);
 
   const loadOperationalData = async () => {
     if (!firebaseUser || !staffAllowed) return;
@@ -222,7 +224,7 @@ export function AgentMobileView() {
           <AlertTriangle className="w-10 h-10 text-amber-600 mx-auto" />
           <h1 className="text-lg font-bold text-slate-900">Accès réservé au personnel d&apos;agence</h1>
           <p className="text-sm text-slate-600">
-            Votre rôle actuel ({ROLE_LABELS[effectiveRole]}) ne permet pas de scanner ou modifier des colis opérationnels.
+            Votre rôle actuel ({resolveOptionLabel(effectiveRole, ROLE_LABELS, catalogOptions, 'user_role')}) ne permet pas de scanner ou modifier des colis opérationnels.
           </p>
         </div>
       </div>
@@ -238,7 +240,7 @@ export function AgentMobileView() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              {ROLE_LABELS[effectiveRole]} · Agence : {currentAgency?.city || 'Non assignée'}
+              {resolveOptionLabel(effectiveRole, ROLE_LABELS, catalogOptions, 'user_role')} · Agence : {currentAgency?.city || 'Non assignée'}
             </p>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
               Bonjour, {profile?.displayName || firebaseUser.displayName || 'Agent'}
@@ -356,33 +358,34 @@ export function AgentMobileView() {
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Véhicule associé</label>
-                  <select
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Véhicule associé</label>
+                  <AdaptiveChoiceField
+                    ariaLabel="Véhicule associé"
                     value={selectedVehicleId}
-                    onChange={(e) => setSelectedVehicleId(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                  >
-                    <option value="">Aucun véhicule modifié</option>
-                    {vehicles
-                      .filter((v) => v.isActive !== false || v.id === selectedVehicleId)
-                      .map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.plateNumber} — {v.driverName || v.type}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={setSelectedVehicleId}
+                    options={[
+                      { value: '', label: 'Aucun véhicule modifié' },
+                      ...vehicles
+                        .filter((v) => v.isActive !== false || v.id === selectedVehicleId)
+                        .map((v) => ({
+                          value: v.id,
+                          label: `${v.plateNumber} — ${v.driverName || v.type}`,
+                        })),
+                    ]}
+                    selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Statut paiement</label>
-                  <select
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Statut paiement</label>
+                  <AdaptiveChoiceField
+                    ariaLabel="Statut paiement"
                     value={paymentUpdate}
-                    onChange={(e) => setPaymentUpdate(e.target.value as PaymentStatus)}
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                  >
-                    {Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => (
-                      <option key={k} value={k}>{lbl}</option>
-                    ))}
-                  </select>
+                    onChange={(v) => setPaymentUpdate(v as PaymentStatus)}
+                    options={Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => ({
+                      value: k,
+                      label: lbl,
+                    }))}
+                  />
                 </div>
               </div>
 

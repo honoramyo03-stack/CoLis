@@ -14,10 +14,12 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ActivityLog,
   Agency,
+  CatalogOption,
+  CatalogOptionCategory,
   Checkpoint,
   Customer,
   Dispute,
@@ -28,6 +30,7 @@ import {
   ParcelStatus,
   PaymentMethod,
   PaymentStatus,
+  Permission,
   PhotoEntityCollection,
   PortalAccess,
   ScanMethod,
@@ -37,6 +40,8 @@ import {
   TransportMode,
   UserProfile,
   UserRole,
+  VaultArchiveRecord,
+  VaultEntityType,
   Vehicle,
   isStaffRole,
   toInitials,
@@ -45,6 +50,103 @@ import {
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${rand}`;
+}
+
+function formatFrTimestampLabel(now: Date = new Date()): string {
+  return now.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function sanitizeValueForVault(val: unknown): unknown {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'string') {
+    return val.length > 150000 ? '[Contenu volumineux archivé]' : val;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (val instanceof Date) return val.toISOString();
+  if (Array.isArray(val)) return val.slice(0, 50).map(sanitizeValueForVault);
+  if (typeof val === 'object') {
+    if ('toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    }
+    if ('_methodName' in val || 'isEqual' in val) {
+      return new Date().toISOString();
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>).slice(0, 60)) {
+      if (v !== undefined) out[k] = sanitizeValueForVault(v);
+    }
+    return out;
+  }
+  return String(val);
+}
+
+function buildVaultDoc(
+  entityType: VaultEntityType,
+  entityId: string,
+  operation: VaultArchiveRecord['operation'],
+  rawPayload: Record<string, unknown>,
+  options?: { actorUid?: string; actorName?: string; summary?: string }
+): VaultArchiveRecord | null {
+  const uid = options?.actorUid || auth.currentUser?.uid;
+  if (!uid) return null;
+  const now = new Date();
+  const dateHeure = formatFrTimestampLabel(now);
+  const actorName = (options?.actorName || auth.currentUser?.displayName || auth.currentUser?.email || 'Système').slice(0, 120);
+  const cleanPayload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawPayload).slice(0, 56)) {
+    if (v !== undefined) cleanPayload[k] = sanitizeValueForVault(v);
+  }
+  cleanPayload.copieDateHeure = dateHeure;
+  cleanPayload.copieIso = now.toISOString();
+  cleanPayload.typeEnregistrement =
+    operation === 'update'
+      ? 'Copie suite à modification'
+      : operation === 'create'
+      ? 'Enregistrement initial'
+      : 'Instantané protégé';
+
+  const baseSummary = (options?.summary || '').trim();
+  const fullSummary =
+    operation === 'update'
+      ? `Copie modifiée le ${dateHeure}${baseSummary ? ` · ${baseSummary}` : ''}`
+      : baseSummary
+      ? `${baseSummary} (${dateHeure})`
+      : `Enregistrement du ${dateHeure}`;
+
+  return {
+    id: makeId('VLT'),
+    entityType,
+    entityId: entityId.slice(0, 128),
+    operation,
+    actorUid: uid,
+    actorName,
+    summary: fullSummary.slice(0, 240),
+    payload: cleanPayload,
+    recordedAt: serverTimestamp(),
+  };
+}
+
+export async function recordToVault(
+  entityType: VaultEntityType,
+  entityId: string,
+  operation: VaultArchiveRecord['operation'],
+  rawPayload: Record<string, unknown>,
+  options?: { actorUid?: string; actorName?: string; summary?: string }
+): Promise<void> {
+  const vaultDoc = buildVaultDoc(entityType, entityId, operation, rawPayload, options);
+  if (!vaultDoc) return;
+  try {
+    await setDoc(doc(db, 'vaultArchive', vaultDoc.id), vaultDoc);
+  } catch (err) {
+    console.warn('Vault archive write notice:', err);
+  }
 }
 
 export function getTodayDateKey(now: Date = new Date()): string {
@@ -130,6 +232,9 @@ export async function savePortalAccess(portal: Omit<PortalAccess, 'updatedAt'>):
     await setDoc(doc(db, 'portalAccess', portal.id), {
       ...portal,
       updatedAt: serverTimestamp(),
+    });
+    await recordToVault('portal_access', portal.id, 'update', portal as unknown as Record<string, unknown>, {
+      summary: `${portal.label} (${portal.enabled ? 'Actif' : 'Désactivé'})`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `portalAccess/${portal.id}`);
@@ -233,6 +338,9 @@ export async function saveAgency(agency: Omit<Agency, 'createdAt' | 'updatedAt'>
         });
       }
     }
+    await recordToVault('agency', agency.id, isNew ? 'create' : 'update', payload, {
+      summary: `${payload.name} (${payload.city})`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `agencies/${agency.id}`);
   }
@@ -260,9 +368,15 @@ export async function fetchTariffs(): Promise<Tariff[]> {
   }
 }
 
-export async function saveTariff(tariff: Omit<Tariff, 'updatedAt'>): Promise<void> {
+export async function saveTariff(tariff: Omit<Tariff, 'updatedAt'>, isNewHint?: boolean): Promise<void> {
   try {
-    await setDoc(doc(db, 'tariffs', tariff.id), {
+    const ref = doc(db, 'tariffs', tariff.id);
+    let isNew = isNewHint;
+    if (isNew === undefined) {
+      const existingSnap = await getDoc(ref);
+      isNew = !existingSnap.exists();
+    }
+    const payload = {
       ...tariff,
       basePriceMGA: Math.max(0, Number(tariff.basePriceMGA) || 0),
       pricePerKgMGA: Math.max(0, Number(tariff.pricePerKgMGA) || 0),
@@ -272,7 +386,13 @@ export async function saveTariff(tariff: Omit<Tariff, 'updatedAt'>): Promise<voi
       insuranceRatePercent: Math.max(0, Number(tariff.insuranceRatePercent) || 0),
       promoDiscountPercent: Math.min(90, Math.max(0, Number(tariff.promoDiscountPercent) || 0)),
       estimatedHours: Math.max(1, Math.round(Number(tariff.estimatedHours) || 24)),
+    };
+    await setDoc(ref, {
+      ...payload,
       updatedAt: serverTimestamp(),
+    });
+    await recordToVault('tariff', tariff.id, isNew ? 'create' : 'update', payload, {
+      summary: tariff.label,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `tariffs/${tariff.id}`);
@@ -328,6 +448,9 @@ export async function saveVehicle(vehicle: Omit<Vehicle, 'createdAt' | 'updatedA
         updatedAt: serverTimestamp(),
       });
     }
+    await recordToVault('vehicle', vehicle.id, isNew ? 'create' : 'update', payload, {
+      summary: `${payload.plateNumber}${payload.model ? ` · ${payload.model}` : ''}`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `vehicles/${vehicle.id}`);
   }
@@ -367,6 +490,9 @@ export async function saveCustomer(customer: Omit<Customer, 'createdAt' | 'updat
         updatedAt: serverTimestamp(),
       });
     }
+    await recordToVault('customer', customer.id, isNew ? 'create' : 'update', customer as unknown as Record<string, unknown>, {
+      summary: `${customer.fullName} (${customer.phone})`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `customers/${customer.id}`);
   }
@@ -396,7 +522,7 @@ export async function createUserProfileAdmin(
 ): Promise<string> {
   const uid = makeId('USR');
   try {
-    await setDoc(doc(db, 'users', uid), {
+    const payload = {
       uid,
       email: input.email.trim(),
       displayName: input.displayName.trim(),
@@ -411,8 +537,14 @@ export async function createUserProfileAdmin(
       address: input.address?.trim() || '',
       notes: input.notes?.trim() || '',
       lastDevice: input.lastDevice || 'Créé par Admin',
+    };
+    await setDoc(doc(db, 'users', uid), {
+      ...payload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    await recordToVault('user', uid, 'create', payload, {
+      summary: `${payload.displayName} (${payload.role})`,
     });
     return uid;
   } catch (error) {
@@ -441,9 +573,16 @@ export async function updateUserProfileAdmin(
   >
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', uid), {
+    const userRef = doc(db, 'users', uid);
+    const existingSnap = await getDoc(userRef);
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
+    await updateDoc(userRef, {
       ...updates,
       updatedAt: serverTimestamp(),
+    });
+    const fullSnapshot = { ...existingData, uid, ...updates };
+    await recordToVault('user', uid, 'update', fullSnapshot, {
+      summary: String(updates.displayName || existingData.displayName || `Membre ${uid}`),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -643,6 +782,22 @@ export async function createParcel(
     batch.set(doc(db, 'trackingPublic', trackingCode), trackingPublicDoc);
     batch.set(doc(db, 'trackingPublic', trackingCode, 'events', eventId), publicEventDoc);
     batch.set(doc(db, 'activityLogs', logId), logDoc);
+
+    const vaultParcel = buildVaultDoc(
+      'parcel',
+      trackingCode,
+      'create',
+      parcelDoc as unknown as Record<string, unknown>,
+      {
+        actorUid: actor.uid,
+        actorName: actor.displayName,
+        summary: `${trackingCode} · ${parcelDoc.senderName} → ${parcelDoc.recipientName}`,
+      }
+    );
+    if (vaultParcel) {
+      batch.set(doc(db, 'vaultArchive', vaultParcel.id), vaultParcel);
+    }
+
     await batch.commit();
     return parcelDoc;
   } catch (error) {
@@ -739,6 +894,26 @@ export async function updateParcelDetailsAdmin(
     batch.set(doc(db, 'parcels', existingParcel.trackingCode, 'events', eventId), eventDoc);
     batch.update(doc(db, 'trackingPublic', existingParcel.trackingCode), publicUpdates);
     batch.set(doc(db, 'activityLogs', logId), logDoc);
+
+    const fullModifiedParcel = {
+      ...(existingParcel as unknown as Record<string, unknown>),
+      ...parcelUpdates,
+    };
+    const vaultParcel = buildVaultDoc(
+      'parcel',
+      existingParcel.trackingCode,
+      'update',
+      fullModifiedParcel,
+      {
+        actorUid: actor.uid,
+        actorName: actor.displayName,
+        summary: `${existingParcel.trackingCode} · ${input.senderName.trim()} → ${input.recipientName.trim()}`,
+      }
+    );
+    if (vaultParcel) {
+      batch.set(doc(db, 'vaultArchive', vaultParcel.id), vaultParcel);
+    }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `parcels/${existingParcel.trackingCode}`);
@@ -849,6 +1024,40 @@ export async function updateParcelCheckpoint(
     batch.update(doc(db, 'trackingPublic', parcel.trackingCode), publicUpdates);
     batch.set(doc(db, 'trackingPublic', parcel.trackingCode, 'events', eventId), publicEventDoc);
     batch.set(doc(db, 'activityLogs', logId), logDoc);
+
+    const vaultEvent = buildVaultDoc(
+      'parcel_event',
+      parcel.trackingCode,
+      'update',
+      eventDoc as unknown as Record<string, unknown>,
+      {
+        actorUid: actor.uid,
+        actorName: actor.displayName,
+        summary: `${parcel.trackingCode} · ${statusMeta.shortLabel} @ ${agency.name}`,
+      }
+    );
+    if (vaultEvent) {
+      batch.set(doc(db, 'vaultArchive', vaultEvent.id), vaultEvent);
+    }
+
+    const vaultParcelCopy = buildVaultDoc(
+      'parcel',
+      parcel.trackingCode,
+      'update',
+      {
+        ...(parcel as unknown as Record<string, unknown>),
+        ...parcelUpdates,
+      },
+      {
+        actorUid: actor.uid,
+        actorName: actor.displayName,
+        summary: `${parcel.trackingCode} · Statut ${statusMeta.shortLabel}`,
+      }
+    );
+    if (vaultParcelCopy) {
+      batch.set(doc(db, 'vaultArchive', vaultParcelCopy.id), vaultParcelCopy);
+    }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `parcels/${parcel.trackingCode}`);
@@ -862,9 +1071,17 @@ export async function archiveOrDeleteParcel(
 ): Promise<void> {
   try {
     if (action === 'archive') {
-      await updateDoc(doc(db, 'parcels', trackingCode), {
+      const pRef = doc(db, 'parcels', trackingCode);
+      const existingSnap = await getDoc(pRef);
+      await updateDoc(pRef, {
         isArchived: true,
         updatedAt: serverTimestamp(),
+      });
+      const baseData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : { trackingCode };
+      await recordToVault('parcel', trackingCode, 'update', { ...baseData, isArchived: true }, {
+        actorUid: actor.uid,
+        actorName: actor.displayName,
+        summary: `Archivage colis ${trackingCode}`,
       });
     } else {
       await deleteDoc(doc(db, 'parcels', trackingCode));
@@ -905,7 +1122,7 @@ export async function createDispute(
 ): Promise<void> {
   const id = makeId('LIT');
   try {
-    await setDoc(doc(db, 'disputes', id), {
+    const payload = {
       id,
       trackingCode: input.trackingCode.trim().toUpperCase(),
       reporterUid: uid,
@@ -913,9 +1130,17 @@ export async function createDispute(
       reporterPhone: input.reporterPhone.trim(),
       reason: input.reason.trim(),
       description: input.description.trim(),
-      status: 'ouvert',
+      status: 'ouvert' as const,
+    };
+    await setDoc(doc(db, 'disputes', id), {
+      ...payload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    await recordToVault('dispute', id, 'create', payload, {
+      actorUid: uid,
+      actorName: payload.reporterName,
+      summary: `Litige ${payload.trackingCode} : ${payload.reason}`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `disputes/${id}`);
@@ -930,12 +1155,24 @@ export async function updateDisputeStatus(
   resolvedByName?: string
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'disputes', id), {
+    const disputeRef = doc(db, 'disputes', id);
+    const existingSnap = await getDoc(disputeRef);
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
+    const payload = {
+      id,
       status,
       resolutionNote: resolutionNote.trim(),
       resolvedByUid,
       ...(resolvedByName ? { resolvedByName: resolvedByName.trim() } : {}),
+    };
+    await updateDoc(disputeRef, {
+      ...payload,
       updatedAt: serverTimestamp(),
+    });
+    await recordToVault('dispute', id, 'update', { ...existingData, ...payload }, {
+      actorUid: resolvedByUid,
+      actorName: resolvedByName,
+      summary: `Litige ${String(existingData.trackingCode || id)} -> ${status}`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `disputes/${id}`);
@@ -1000,6 +1237,9 @@ export async function saveCheckpoint(
         });
       }
     }
+    await recordToVault('checkpoint', cp.id, isNew ? 'create' : 'update', payload, {
+      summary: `#${payload.order} ${payload.name} (${payload.city})`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `checkpoints/${cp.id}`);
   }
@@ -1040,33 +1280,61 @@ export async function syncEntityPhotos(
   removedPhotoIds: string[]
 ): Promise<number> {
   try {
-    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    const cleanNewPhotos = newPhotos.filter((item) => Boolean(item.dataUrl));
+    const cleanRemoves = removedPhotoIds.filter(Boolean);
+    const vaultBatchDoc =
+      cleanNewPhotos.length > 0 || cleanRemoves.length > 0
+        ? buildVaultDoc(
+            'photo_batch',
+            entityId,
+            cleanRemoves.length > 0 ? 'update' : 'snapshot',
+            {
+              collection: col,
+              entityId,
+              addedPhotoCount: cleanNewPhotos.length,
+              removedPhotoIdsCount: cleanRemoves.length,
+              fileNames: cleanNewPhotos.slice(0, 25).map((p) => (p.fileName || 'photo.jpg').slice(0, 120)),
+            },
+            {
+              actorUid: uploadedByUid,
+              summary: `${cleanNewPhotos.length} photo(s) ajoutée(s)${cleanRemoves.length > 0 ? `, ${cleanRemoves.length} retirée(s) du site` : ''} sur ${col}/${entityId}`,
+            }
+          )
+        : null;
 
-    for (const rmId of removedPhotoIds) {
-      if (!rmId) continue;
-      ops.push((batch) => {
+    // Delete removed photos ONLY from live display subcollection (never from vaultArchive)
+    for (let i = 0; i < cleanRemoves.length; i += 200) {
+      const batch = writeBatch(db);
+      cleanRemoves.slice(i, i + 200).forEach((rmId) => {
         batch.delete(doc(db, col, entityId, 'photos', rmId));
       });
+      await batch.commit();
     }
 
-    for (const item of newPhotos) {
-      if (!item.dataUrl) continue;
-      const photoId = makeId('PHT');
-      ops.push((batch) => {
-        batch.set(doc(db, col, entityId, 'photos', photoId), {
+    // Write new photos in small 8-item batches (stay well under Firestore 10 MiB batch payload limit)
+    if (cleanNewPhotos.length === 0 && vaultBatchDoc) {
+      await setDoc(doc(db, 'vaultArchive', vaultBatchDoc.id), vaultBatchDoc);
+    }
+    const PHOTO_CHUNK = 8;
+    for (let i = 0; i < cleanNewPhotos.length; i += PHOTO_CHUNK) {
+      const batch = writeBatch(db);
+      if (i === 0 && vaultBatchDoc) {
+        batch.set(doc(db, 'vaultArchive', vaultBatchDoc.id), vaultBatchDoc);
+      }
+      cleanNewPhotos.slice(i, i + PHOTO_CHUNK).forEach((item) => {
+        const photoId = makeId('PHT');
+        const photoDoc = {
           id: photoId,
           dataUrl: item.dataUrl,
           fileName: (item.fileName || 'photo.jpg').slice(0, 160),
           uploadedByUid,
           createdAt: serverTimestamp(),
-        });
+        };
+        batch.set(doc(db, col, entityId, 'photos', photoId), photoDoc);
+        if (vaultBatchDoc) {
+          batch.set(doc(db, 'vaultArchive', vaultBatchDoc.id, 'photos', photoId), photoDoc);
+        }
       });
-    }
-
-    const CHUNK = 200;
-    for (let i = 0; i < ops.length; i += CHUNK) {
-      const batch = writeBatch(db);
-      ops.slice(i, i + CHUNK).forEach((fn) => fn(batch));
       await batch.commit();
     }
 
@@ -1086,7 +1354,33 @@ export async function syncEntityPhotos(
   }
 }
 
-// --- Full Operational Data Purge (Super Admin / Admin Reset) ---
+// --- Read-Only Protected Vault Queries (Super Admin Inspection) ---
+export async function fetchVaultArchiveRecords(): Promise<VaultArchiveRecord[]> {
+  try {
+    const q = query(collection(db, 'vaultArchive'), orderBy('recordedAt', 'desc'), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as VaultArchiveRecord);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'vaultArchive');
+  }
+}
+
+export async function fetchVaultArchivePhotos(recordId: string): Promise<EntityPhoto[]> {
+  if (!recordId) return [];
+  try {
+    const q = query(
+      collection(db, 'vaultArchive', recordId, 'photos'),
+      orderBy('createdAt', 'asc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as EntityPhoto);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `vaultArchive/${recordId}/photos`);
+  }
+}
+
+// --- Full Operational Data Purge (Live Display Collections ONLY; /vaultArchive is strictly untouched) ---
 async function deleteCollectionDocs(pathSegments: string[]): Promise<number> {
   let deleted = 0;
   while (true) {
@@ -1106,7 +1400,7 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
   try {
     let totalDeleted = 0;
 
-    // 1. Parcels + events + photos
+    // 1. Live Parcels + events + photos (vaultArchive remains completely protected)
     while (true) {
       const parcelsSnap = await getDocs(query(collection(db, 'parcels'), limit(100)));
       if (parcelsSnap.empty) break;
@@ -1121,7 +1415,7 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
       if (parcelsSnap.size < 100) break;
     }
 
-    // 2. Agencies, vehicles, customers (+ their photos)
+    // 2. Live Agencies, vehicles, customers (+ their live photos)
     for (const colName of ['agencies', 'vehicles', 'customers'] as const) {
       while (true) {
         const snap = await getDocs(query(collection(db, colName), limit(100)));
@@ -1135,12 +1429,12 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
       }
     }
 
-    // 3. Tariffs, disputes, checkpoints, activityLogs
+    // 3. Live Tariffs, disputes, checkpoints, activityLogs
     for (const colName of ['tariffs', 'disputes', 'checkpoints', 'activityLogs'] as const) {
       totalDeleted += await deleteCollectionDocs([colName]);
     }
 
-    // 4. Non-super-admin users (+ their photos)
+    // 4. Non-super-admin live users (+ their live photos)
     const usersSnap = await getDocs(query(collection(db, 'users'), limit(200)));
     for (const uDoc of usersSnap.docs) {
       const data = uDoc.data() as UserProfile;
@@ -1158,3 +1452,91 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
     handleFirestoreError(error, OperationType.DELETE, 'purgeAllOperationalData');
   }
 }
+
+// --- Custom Admin Catalog Options (Transport Modes, Payment Methods, Roles, Vehicle Types) ---
+export function slugifyOptionCode(label: string): string {
+  return (
+    label
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || `opt_${Date.now().toString(36)}`
+  );
+}
+
+export async function fetchCatalogOptions(): Promise<CatalogOption[]> {
+  try {
+    const q = query(collection(db, 'catalogOptions'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as CatalogOption);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'catalogOptions');
+  }
+}
+
+export async function saveCatalogOption(input: {
+  category: CatalogOptionCategory;
+  label: string;
+  code?: string;
+  description?: string;
+  baseTemplate?: string;
+  multiplier?: number;
+  permissions?: Permission[];
+  isActive?: boolean;
+}): Promise<CatalogOption> {
+  const cleanLabel = input.label.trim().slice(0, 100);
+  const rawCode = input.code ? slugifyOptionCode(input.code) : slugifyOptionCode(cleanLabel);
+  const code = rawCode.length >= 2 ? rawCode : `${rawCode}_opt`;
+  const id = `${input.category}__${code}`;
+
+  const ref = doc(db, 'catalogOptions', id);
+  const existingSnap = await getDoc(ref);
+  const isNew = !existingSnap.exists();
+
+  const payload: Omit<CatalogOption, 'createdAt' | 'updatedAt'> = {
+    id,
+    category: input.category,
+    code,
+    label: cleanLabel,
+    ...(input.description?.trim() ? { description: input.description.trim().slice(0, 200) } : {}),
+    ...(input.baseTemplate ? { baseTemplate: input.baseTemplate } : {}),
+    ...(typeof input.multiplier === 'number' && Number.isFinite(input.multiplier)
+      ? { multiplier: Math.min(20, Math.max(0.1, input.multiplier)) }
+      : {}),
+    ...(input.permissions && input.permissions.length > 0 ? { permissions: input.permissions.slice(0, 20) } : {}),
+    isActive: input.isActive !== false,
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await recordToVault('catalog_option', id, isNew ? 'create' : 'update', payload as unknown as Record<string, unknown>, {
+      summary: `${input.category} · ${cleanLabel} (${code})`,
+    });
+    return { ...payload };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `catalogOptions/${id}`);
+  }
+}
+
+export async function deleteCatalogOption(optionId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'catalogOptions', optionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `catalogOptions/${optionId}`);
+  }
+}
+
