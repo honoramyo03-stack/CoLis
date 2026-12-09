@@ -26,6 +26,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Truck,
   Unlock,
@@ -86,6 +87,7 @@ import {
   Customer,
   Dispute,
   EntityPhoto,
+  ManageableCatalogItem,
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -109,6 +111,7 @@ import {
   VaultArchiveRecord,
   VaultEntityType,
   Vehicle,
+  buildManageableOptionList,
   buildMergedOptionList,
   calculateTariffPrice,
   formatDateTime,
@@ -128,6 +131,7 @@ type AdminSection =
   | 'vehicles'
   | 'customers'
   | 'tariffs'
+  | 'lists'
   | 'reports';
 
 export function AdminDashboardView() {
@@ -329,18 +333,12 @@ export function AdminDashboardView() {
   const [newCatalogPerms, setNewCatalogPerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
   const [savingCatalog, setSavingCatalog] = useState(false);
 
-  // Quick inline creators inside modals
-  const [showInlineModeAdd, setShowInlineModeAdd] = useState(false);
-  const [inlineModeLabel, setInlineModeLabel] = useState('');
-  const [inlineModeMultiplier, setInlineModeMultiplier] = useState(1);
-  const [showInlinePayAdd, setShowInlinePayAdd] = useState(false);
-  const [inlinePayLabel, setInlinePayLabel] = useState('');
-  const [showInlineVehTypeAdd, setShowInlineVehTypeAdd] = useState(false);
-  const [inlineVehTypeLabel, setInlineVehTypeLabel] = useState('');
-  const [showInlineRoleAdd, setShowInlineRoleAdd] = useState(false);
-  const [inlineRoleLabel, setInlineRoleLabel] = useState('');
-  const [inlineRoleBase, setInlineRoleBase] = useState('agent');
-  const [inlineRolePerms, setInlineRolePerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
+  // Full inline edit / delete state for catalog manager card
+  const [editingCatalogItem, setEditingCatalogItem] = useState<ManageableCatalogItem | null>(null);
+  const [editCatalogLabel, setEditCatalogLabel] = useState('');
+  const [editCatalogMultiplier, setEditCatalogMultiplier] = useState(1);
+  const [editCatalogBaseRole, setEditCatalogBaseRole] = useState('agent');
+  const [editCatalogPerms, setEditCatalogPerms] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
 
   const canAccessAdmin =
     isAdminRole(effectiveRole, catalogOptions) &&
@@ -453,6 +451,16 @@ export function AdminDashboardView() {
       tariffs: 'manage_tariffs',
       reports: 'view_reports',
     };
+    if (section === 'lists') {
+      const canManageLists =
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ||
+        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) ||
+        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions);
+      if (!canManageLists) {
+        setSection('dashboard');
+      }
+      return;
+    }
     const requiredPerm = permBySection[section];
     if (requiredPerm && !hasPermission(effectiveRole, requiredPerm, catalogOptions)) {
       setSection('dashboard');
@@ -1065,6 +1073,15 @@ export function AdminDashboardView() {
     { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles', catalogOptions) },
     { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers', catalogOptions) },
     { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) },
+    {
+      id: 'lists',
+      label: 'Listes & Personnalisation',
+      icon: <SlidersHorizontal className="w-4 h-4" />,
+      visible:
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ||
+        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) ||
+        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions),
+    },
     { id: 'reports', label: 'Rapports & Litiges', icon: <FileSpreadsheet className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'view_reports', catalogOptions) },
   ];
 
@@ -1091,42 +1108,134 @@ export function AdminDashboardView() {
     }
   };
 
-  const renderCustomCatalogCard = (title = 'Modes, Types & Rôles personnalisés') => {
-    const customOnly = catalogOptions.filter((o) => o.isActive !== false);
+  const handleDeleteOrDisableCatalogItem = async (item: ManageableCatalogItem) => {
+    if (item.category === 'user_role' && item.code === 'super_admin') {
+      notify('Le rôle Super Administrateur ne peut pas être supprimé.', 'warning');
+      return;
+    }
+    if (item.isBuiltin) {
+      await saveCatalogOption({
+        category: item.category,
+        code: item.code,
+        label: item.label,
+        ...(typeof item.multiplier === 'number' ? { multiplier: item.multiplier } : {}),
+        ...(item.baseTemplate ? { baseTemplate: item.baseTemplate } : {}),
+        ...(item.permissions ? { permissions: item.permissions } : {}),
+        isActive: false,
+      });
+      await refreshCatalogOptions();
+      notify(`« ${item.label} » retiré des listes du site (réactivable à tout moment).`);
+    } else {
+      await deleteCatalogOption(item.id, {
+        category: item.category,
+        code: item.code,
+        label: item.label,
+      });
+      await refreshCatalogOptions();
+      notify(`Option « ${item.label} » supprimée des listes du site.`);
+    }
+  };
+
+  const handleRestoreBuiltinCatalogItem = async (item: ManageableCatalogItem) => {
+    if (item.hasCustomDoc && !item.isBuiltin) return;
+    await saveCatalogOption({
+      category: item.category,
+      code: item.code,
+      label: item.label,
+      ...(typeof item.multiplier === 'number' ? { multiplier: item.multiplier } : {}),
+      ...(item.baseTemplate ? { baseTemplate: item.baseTemplate } : {}),
+      ...(item.permissions ? { permissions: item.permissions } : {}),
+      isActive: true,
+    });
+    await refreshCatalogOptions();
+    notify(`« ${item.label} » réactivé dans les listes.`);
+  };
+
+  const handleStartEditCatalogItem = (item: ManageableCatalogItem) => {
+    setEditingCatalogItem(item);
+    setEditCatalogLabel(item.label);
+    setEditCatalogMultiplier(item.multiplier ?? 1);
+    setEditCatalogBaseRole(item.baseTemplate || (ROLE_PERMISSIONS[item.code] ? item.code : 'agent'));
+    setEditCatalogPerms(
+      item.permissions || ROLE_PERMISSIONS[item.baseTemplate || item.code] || ROLE_PERMISSIONS.agent
+    );
+  };
+
+  const handleSaveEditCatalogItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCatalogItem || !editCatalogLabel.trim()) return;
+    setSavingCatalog(true);
+    try {
+      await saveCatalogOption({
+        category: editingCatalogItem.category,
+        code: editingCatalogItem.code,
+        label: editCatalogLabel.trim(),
+        ...(editingCatalogItem.category === 'transport_mode'
+          ? { multiplier: editCatalogMultiplier }
+          : {}),
+        ...(editingCatalogItem.category === 'user_role'
+          ? { baseTemplate: editCatalogBaseRole, permissions: editCatalogPerms }
+          : {}),
+        isActive: editingCatalogItem.isActive,
+      });
+      await refreshCatalogOptions();
+      notify(`Élément « ${editCatalogLabel.trim()} » modifié.`);
+      setEditingCatalogItem(null);
+    } finally {
+      setSavingCatalog(false);
+    }
+  };
+
+  const renderCustomCatalogCard = (title = 'Contrôle complet des listes & rôles') => {
+    const builtinMapByCategory: Record<CatalogOptionCategory, Record<string, string>> = {
+      transport_mode: TRANSPORT_MODE_LABELS,
+      payment_method: PAYMENT_METHOD_LABELS,
+      user_role: ROLE_LABELS,
+      vehicle_type: VEHICLE_TYPE_LABELS,
+    };
     const catLabels: Record<CatalogOptionCategory, string> = {
       transport_mode: 'Mode de transport',
       payment_method: 'Mode de paiement',
       user_role: 'Rôle agent / membre',
       vehicle_type: 'Type de véhicule',
     };
+    const itemsInCategory = buildManageableOptionList(
+      builtinMapByCategory[newCatalogCategory],
+      catalogOptions,
+      newCatalogCategory
+    );
+
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
         <div>
           <h2 className="text-base font-bold text-slate-900">{title}</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ajoutez vos propres modes de transport, modes de paiement, rôles (avec permissions par cases à cocher) et types de véhicule.
+            Ajoutez, modifiez ou supprimez n&apos;importe quel élément (y compris ceux par défaut) des listes de transport, paiement, rôle et véhicule.
           </p>
         </div>
 
         <form onSubmit={handleSaveNewCatalogItem} className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Catégorie à ajouter</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Liste à gérer / personnaliser</label>
             <AdaptiveChoiceField
               ariaLabel="Catégorie d'option personnalisée"
               value={newCatalogCategory}
-              onChange={(val) => setNewCatalogCategory(val as CatalogOptionCategory)}
+              onChange={(val) => {
+                setNewCatalogCategory(val as CatalogOptionCategory);
+                setEditingCatalogItem(null);
+              }}
               options={[
-                { value: 'transport_mode', label: 'Mode de transport' },
-                { value: 'payment_method', label: 'Mode de paiement' },
-                { value: 'user_role', label: 'Rôle membre' },
-                { value: 'vehicle_type', label: 'Type de véhicule' },
+                { value: 'transport_mode', label: 'Modes de transport' },
+                { value: 'payment_method', label: 'Modes de paiement' },
+                { value: 'user_role', label: 'Rôles membres' },
+                { value: 'vehicle_type', label: 'Types de véhicule' },
               ]}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Nom / Libellé</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Ajouter un nouvel élément ({catLabels[newCatalogCategory]})</label>
               <input
                 required
                 minLength={2}
@@ -1210,46 +1319,179 @@ export function AdminDashboardView() {
           </div>
         </form>
 
-        {customOnly.length > 0 ? (
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-slate-700">
+            Éléments de la liste « {catLabels[newCatalogCategory]} » ({itemsInCategory.filter((i) => i.isActive).length} actif(s) / {itemsInCategory.length} total)
+          </div>
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-            {customOnly.map((opt) => (
-              <div key={opt.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">
-                      {catLabels[opt.category]}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900">{opt.label}</span>
-                    <span className="text-[11px] font-mono text-slate-400">{opt.code}</span>
-                    {opt.category === 'transport_mode' && typeof opt.multiplier === 'number' && (
-                      <span className="text-[11px] font-mono text-slate-600">×{opt.multiplier}</span>
-                    )}
-                  </div>
-                  {opt.category === 'user_role' && opt.permissions && opt.permissions.length > 0 && (
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                      {opt.permissions.length} permission(s) : {opt.permissions.map((p) => PERMISSION_LABELS[p] || p).join(', ')}
+            {itemsInCategory.map((item) => {
+              const isEditing = editingCatalogItem?.id === item.id;
+              const isProtectedSuper = item.category === 'user_role' && item.code === 'super_admin';
+              return (
+                <div
+                  key={item.id}
+                  className={`px-4 py-3 space-y-2.5 ${item.isActive ? 'bg-white' : 'bg-slate-50 opacity-80'}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                            !item.isActive
+                              ? 'bg-rose-50 text-rose-700'
+                              : item.isBuiltin
+                              ? item.hasCustomDoc
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                              : 'bg-emerald-50 text-emerald-800'
+                          }`}
+                        >
+                          {!item.isActive
+                            ? 'Supprimé du site'
+                            : item.isBuiltin
+                            ? item.hasCustomDoc
+                              ? 'Modifié'
+                              : 'Par défaut'
+                            : 'Personnalisé'}
+                        </span>
+                        <span className={`text-xs font-bold ${item.isActive ? 'text-slate-900' : 'line-through text-slate-500'}`}>
+                          {item.label}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-400">{item.code}</span>
+                        {item.category === 'transport_mode' && typeof item.multiplier === 'number' && (
+                          <span className="text-[11px] font-mono text-slate-600">×{item.multiplier}</span>
+                        )}
+                      </div>
+                      {item.category === 'user_role' && item.permissions && item.permissions.length > 0 && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate max-w-2xl">
+                          {item.permissions.length} permission(s) : {item.permissions.map((p) => PERMISSION_LABELS[p] || p).join(', ')}
+                        </div>
+                      )}
                     </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => (isEditing ? setEditingCatalogItem(null) : handleStartEditCatalogItem(item))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg min-h-[30px]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        {isEditing ? 'Fermer' : 'Modifier'}
+                      </button>
+
+                      {item.isActive ? (
+                        <button
+                          type="button"
+                          disabled={isProtectedSuper}
+                          title={isProtectedSuper ? 'Rôle Super Administrateur protégé' : 'Supprimer de la liste'}
+                          onClick={() => void handleDeleteOrDisableCatalogItem(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 rounded-lg min-h-[30px]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Supprimer
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreBuiltinCatalogItem(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg min-h-[30px]"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Réactiver
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isEditing && (
+                    <form
+                      onSubmit={handleSaveEditCatalogItem}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Nom affiché</label>
+                          <input
+                            required
+                            minLength={2}
+                            value={editCatalogLabel}
+                            onChange={(e) => setEditCatalogLabel(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-h-[36px]"
+                          />
+                        </div>
+                        {item.category === 'transport_mode' && (
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">Coefficient tarifaire</label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              min={0.2}
+                              max={10}
+                              value={editCatalogMultiplier}
+                              onChange={(e) => setEditCatalogMultiplier(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg min-h-[36px]"
+                            />
+                          </div>
+                        )}
+                        {item.category === 'user_role' && (
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">Modèle de base</label>
+                            <AdaptiveChoiceField
+                              ariaLabel="Modifier modèle de base"
+                              value={editCatalogBaseRole}
+                              onChange={(val) => setEditCatalogBaseRole(val)}
+                              options={[
+                                { value: 'agent', label: 'Agent terrain' },
+                                { value: 'driver', label: 'Chauffeur' },
+                                { value: 'courier', label: 'Livreur' },
+                                { value: 'agency_manager', label: "Responsable d'agence" },
+                                { value: 'admin', label: 'Administrateur' },
+                              ]}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {item.category === 'user_role' && !isProtectedSuper && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            Permissions (cases à cocher)
+                          </label>
+                          <AdaptiveChoiceField
+                            multiple
+                            compact
+                            ariaLabel="Modifier les permissions"
+                            values={editCatalogPerms}
+                            onChange={(vals) => setEditCatalogPerms(vals as Permission[])}
+                            options={Object.entries(PERMISSION_LABELS).map(([value, label]) => ({ value, label }))}
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCatalogItem(null)}
+                          className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-200 rounded-lg"
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingCatalog}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Enregistrer
+                        </button>
+                      </div>
+                    </form>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void deleteCatalogOption(opt.id).then(async () => {
-                      await refreshCatalogOptions();
-                      notify(`Option « ${opt.label} » supprimée de l'affichage.`);
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg min-h-[30px]"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Supprimer
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
-        ) : (
-          <p className="text-xs text-slate-500">Aucun mode, type ou rôle personnalisé ajouté pour l&apos;instant.</p>
-        )}
+        </div>
       </div>
     );
   };
@@ -1890,8 +2132,6 @@ export function AdminDashboardView() {
                   })}
               </div>
             </div>
-
-            {renderCustomCatalogCard('Rôles, Modes & Types personnalisés')}
 
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -2656,8 +2896,6 @@ export function AdminDashboardView() {
                 })}
               </div>
             </div>
-
-            {renderCustomCatalogCard('Modes de transport, Paiement, Rôles & Véhicules personnalisés')}
           </div>
         )}
 
@@ -2897,6 +3135,89 @@ export function AdminDashboardView() {
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* 4.10 LISTES & PERSONNALISATION */}
+        {section === 'lists' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-emerald-700" />
+                  Listes & Personnalisation
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Espace centralisé pour contrôler, ajouter, renommer, supprimer ou réactiver les choix des formulaires (Modes de transport, Paiement, Rôles membres et Véhicules).
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(
+                  [
+                    {
+                      category: 'transport_mode',
+                      title: 'Modes de transport',
+                      builtins: TRANSPORT_MODE_LABELS,
+                    },
+                    {
+                      category: 'payment_method',
+                      title: 'Modes de paiement',
+                      builtins: PAYMENT_METHOD_LABELS,
+                    },
+                    {
+                      category: 'user_role',
+                      title: 'Rôles membres',
+                      builtins: ROLE_LABELS,
+                    },
+                    {
+                      category: 'vehicle_type',
+                      title: 'Types de véhicule',
+                      builtins: VEHICLE_TYPE_LABELS,
+                    },
+                  ] as Array<{
+                    category: CatalogOptionCategory;
+                    title: string;
+                    builtins: Record<string, string>;
+                  }>
+                ).map((meta) => {
+                  const listItems = buildManageableOptionList(meta.builtins, catalogOptions, meta.category);
+                  const activeCount = listItems.filter((i) => i.isActive).length;
+                  const customCount = listItems.filter((i) => !i.isBuiltin).length;
+                  const selected = newCatalogCategory === meta.category;
+                  return (
+                    <button
+                      key={meta.category}
+                      type="button"
+                      onClick={() => {
+                        setNewCatalogCategory(meta.category);
+                        setEditingCatalogItem(null);
+                      }}
+                      className={`text-left p-4 rounded-xl border transition-all ${
+                        selected
+                          ? 'bg-emerald-50 border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-700">{meta.title}</div>
+                      <div className="mt-1.5 flex items-baseline gap-2">
+                        <span className="text-xl font-bold font-mono text-slate-900 tabular-nums">
+                          {activeCount}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          actif(s) / {listItems.length} total
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-emerald-700 font-medium">
+                        {customCount} ajouté(s) · {selected ? 'Sélectionné' : 'Cliquer pour gérer'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {renderCustomCatalogCard('Contrôle complet des éléments de la liste sélectionnée')}
           </div>
         )}
       </div>
@@ -3300,108 +3621,23 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Valeur déclarée (MGA)</label>
                 <input type="number" min={0} step={10000} value={cDeclared} onChange={(e) => setCDeclared(Number(e.target.value))} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div className="sm:col-span-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-700">Mode de transport</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowInlineModeAdd((v) => !v)}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                  >
-                    {showInlineModeAdd ? 'Fermer' : '+ Nouveau mode de transport'}
-                  </button>
-                </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de transport</label>
                 <AdaptiveChoiceField
                   ariaLabel="Mode de transport"
                   value={cMode}
                   onChange={(val) => setCMode(val as TransportMode)}
                   options={transportModeOptions.map((o) => ({ value: o.value, label: o.label }))}
                 />
-                {showInlineModeAdd && (
-                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
-                    <input
-                      value={inlineModeLabel}
-                      onChange={(e) => setInlineModeLabel(e.target.value)}
-                      placeholder="Ex. Maritime / Express Nuit"
-                      className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                    />
-                    <input
-                      type="number"
-                      step={0.05}
-                      min={0.2}
-                      max={10}
-                      value={inlineModeMultiplier}
-                      onChange={(e) => setInlineModeMultiplier(Number(e.target.value))}
-                      title="Coefficient tarifaire"
-                      className="w-20 px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!inlineModeLabel.trim()) return;
-                        const saved = await saveCatalogOption({
-                          category: 'transport_mode',
-                          label: inlineModeLabel.trim(),
-                          multiplier: inlineModeMultiplier,
-                        });
-                        await refreshCatalogOptions();
-                        setCMode(saved.code);
-                        setInlineModeLabel('');
-                        setShowInlineModeAdd(false);
-                        notify(`Mode « ${saved.label} » ajouté.`);
-                      }}
-                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
-                    >
-                      Ajouter
-                    </button>
-                  </div>
-                )}
               </div>
-              <div className="sm:col-span-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-700">Mode de paiement</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowInlinePayAdd((v) => !v)}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                  >
-                    {showInlinePayAdd ? 'Fermer' : '+ Nouveau mode de paiement'}
-                  </button>
-                </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mode de paiement</label>
                 <AdaptiveChoiceField
                   ariaLabel="Mode de paiement"
                   value={cPayMethod}
                   onChange={(val) => setCPayMethod(val as PaymentMethod)}
                   options={paymentMethodOptions.map((o) => ({ value: o.value, label: o.label }))}
                 />
-                {showInlinePayAdd && (
-                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
-                    <input
-                      value={inlinePayLabel}
-                      onChange={(e) => setInlinePayLabel(e.target.value)}
-                      placeholder="Ex. Virement BNI / Chèque"
-                      className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!inlinePayLabel.trim()) return;
-                        const saved = await saveCatalogOption({
-                          category: 'payment_method',
-                          label: inlinePayLabel.trim(),
-                        });
-                        await refreshCatalogOptions();
-                        setCPayMethod(saved.code);
-                        setInlinePayLabel('');
-                        setShowInlinePayAdd(false);
-                        notify(`Paiement « ${saved.label} » ajouté.`);
-                      }}
-                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
-                    >
-                      Ajouter
-                    </button>
-                  </div>
-                )}
               </div>
               <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Statut paiement</label>
@@ -3546,51 +3782,14 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Modèle</label>
                 <input value={newVehicleModel} onChange={(e) => setNewVehicleModel(e.target.value)} placeholder="ex. Sprinter 4x4" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div className="sm:col-span-2 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-700">Type de véhicule</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowInlineVehTypeAdd((v) => !v)}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                  >
-                    {showInlineVehTypeAdd ? 'Fermer' : '+ Nouveau type'}
-                  </button>
-                </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Type de véhicule</label>
                 <AdaptiveChoiceField
                   ariaLabel="Type de véhicule"
                   value={newVehicleType}
                   onChange={(val) => setNewVehicleType(val as Vehicle['type'])}
                   options={vehicleTypeOptions.map((o) => ({ value: o.value, label: o.label }))}
                 />
-                {showInlineVehTypeAdd && (
-                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
-                    <input
-                      value={inlineVehTypeLabel}
-                      onChange={(e) => setInlineVehTypeLabel(e.target.value)}
-                      placeholder="Ex. Camion frigorifique / Vedette"
-                      className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!inlineVehTypeLabel.trim()) return;
-                        const saved = await saveCatalogOption({
-                          category: 'vehicle_type',
-                          label: inlineVehTypeLabel.trim(),
-                        });
-                        await refreshCatalogOptions();
-                        setNewVehicleType(saved.code);
-                        setInlineVehTypeLabel('');
-                        setShowInlineVehTypeAdd(false);
-                        notify(`Type « ${saved.label} » ajouté.`);
-                      }}
-                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
-                    >
-                      Ajouter
-                    </button>
-                  </div>
-                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Capacité (kg)</label>
@@ -4016,86 +4215,14 @@ export function AdminDashboardView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Matricule / Badge</label>
                 <input value={agBadgeNumber} onChange={(e) => setAgBadgeNumber(e.target.value)} placeholder="Ex. AGT-TC-04" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
-              <div className="sm:col-span-2 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-700">Rôle</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowInlineRoleAdd((v) => !v)}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                  >
-                    {showInlineRoleAdd ? 'Fermer' : '+ Nouveau rôle personnalisé'}
-                  </button>
-                </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Rôle</label>
                 <AdaptiveChoiceField
                   ariaLabel="Rôle du membre"
                   value={agRole}
                   onChange={(val) => setAgRole(val as UserRole)}
                   options={roleOptions.map((o) => ({ value: o.value, label: o.label }))}
                 />
-                {showInlineRoleAdd && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        value={inlineRoleLabel}
-                        onChange={(e) => setInlineRoleLabel(e.target.value)}
-                        placeholder="Nom du nouveau rôle (ex. Superviseur Nuit)"
-                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-h-[36px]"
-                      />
-                      <AdaptiveChoiceField
-                        ariaLabel="Modèle de base du nouveau rôle"
-                        value={inlineRoleBase}
-                        onChange={(val) => {
-                          setInlineRoleBase(val);
-                          setInlineRolePerms(ROLE_PERMISSIONS[val] || ROLE_PERMISSIONS.agent);
-                        }}
-                        selectClassName="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-h-[36px]"
-                        options={[
-                          { value: 'agent', label: 'Base : Agent terrain' },
-                          { value: 'driver', label: 'Base : Chauffeur' },
-                          { value: 'courier', label: 'Base : Livreur' },
-                          { value: 'agency_manager', label: 'Base : Responsable agence' },
-                          { value: 'admin', label: 'Base : Administrateur' },
-                        ]}
-                      />
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 mb-1">
-                        Permissions (cases à cocher)
-                      </div>
-                      <AdaptiveChoiceField
-                        multiple
-                        compact
-                        ariaLabel="Permissions du rôle personnalisé"
-                        values={inlineRolePerms}
-                        onChange={(vals) => setInlineRolePerms(vals as Permission[])}
-                        options={Object.entries(PERMISSION_LABELS).map(([value, label]) => ({ value, label }))}
-                      />
-                    </div>
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!inlineRoleLabel.trim()) return;
-                          const saved = await saveCatalogOption({
-                            category: 'user_role',
-                            label: inlineRoleLabel.trim(),
-                            baseTemplate: inlineRoleBase,
-                            permissions: inlineRolePerms,
-                          });
-                          await refreshCatalogOptions();
-                          setAgRole(saved.code);
-                          setInlineRoleLabel('');
-                          setShowInlineRoleAdd(false);
-                          notify(`Rôle « ${saved.label} » créé et sélectionné.`);
-                        }}
-                        className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg"
-                      >
-                        Créer le rôle
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
               <div className={agencies.length <= 3 ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence rattachée</label>

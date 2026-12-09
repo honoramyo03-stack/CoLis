@@ -183,6 +183,20 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     [catalogOptions]
   );
 
+  useEffect(() => {
+    if (transportModeOptions.length > 0) {
+      if (!transportModeOptions.some((o) => o.value === estMode)) {
+        setEstMode(transportModeOptions[0].value);
+      }
+      if (!transportModeOptions.some((o) => o.value === reqMode)) {
+        setReqMode(transportModeOptions[0].value);
+      }
+    }
+    if (paymentMethodOptions.length > 0 && !paymentMethodOptions.some((o) => o.value === reqPayMethod)) {
+      setReqPayMethod(paymentMethodOptions[0].value);
+    }
+  }, [transportModeOptions, paymentMethodOptions, estMode, reqMode, reqPayMethod]);
+
   const activeTariff = useMemo(
     () =>
       tariffs.find((t) => t.originAgencyId === estOrigin && t.destinationAgencyId === estDest) ||

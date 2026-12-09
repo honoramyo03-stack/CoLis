@@ -1495,6 +1495,7 @@ export async function saveCatalogOption(input: {
   const ref = doc(db, 'catalogOptions', id);
   const existingSnap = await getDoc(ref);
   const isNew = !existingSnap.exists();
+  const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
 
   const payload: Omit<CatalogOption, 'createdAt' | 'updatedAt'> = {
     id,
@@ -1506,7 +1507,7 @@ export async function saveCatalogOption(input: {
     ...(typeof input.multiplier === 'number' && Number.isFinite(input.multiplier)
       ? { multiplier: Math.min(20, Math.max(0.1, input.multiplier)) }
       : {}),
-    ...(input.permissions && input.permissions.length > 0 ? { permissions: input.permissions.slice(0, 20) } : {}),
+    ...(input.permissions !== undefined ? { permissions: input.permissions.slice(0, 20) } : {}),
     isActive: input.isActive !== false,
   };
 
@@ -1523,18 +1524,39 @@ export async function saveCatalogOption(input: {
         updatedAt: serverTimestamp(),
       });
     }
-    await recordToVault('catalog_option', id, isNew ? 'create' : 'update', payload as unknown as Record<string, unknown>, {
-      summary: `${input.category} · ${cleanLabel} (${code})`,
-    });
+    await recordToVault(
+      'catalog_option',
+      id,
+      isNew ? 'create' : 'update',
+      {
+        ...existingData,
+        ...payload,
+      } as Record<string, unknown>,
+      {
+        summary: `${input.category} · ${cleanLabel} (${code})${payload.isActive ? '' : ' [Masqué du site]'}`,
+      }
+    );
     return { ...payload };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `catalogOptions/${id}`);
   }
 }
 
-export async function deleteCatalogOption(optionId: string): Promise<void> {
+export async function deleteCatalogOption(
+  optionId: string,
+  removedSummary?: { category: CatalogOptionCategory; code: string; label: string }
+): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'catalogOptions', optionId));
+    const ref = doc(db, 'catalogOptions', optionId);
+    const snap = await getDoc(ref);
+    const prevData = snap.exists() ? (snap.data() as Record<string, unknown>) : removedSummary || { id: optionId };
+    await deleteDoc(ref);
+    await recordToVault('catalog_option', optionId, 'snapshot', {
+      ...prevData,
+      deletedFromSiteDisplay: true,
+    }, {
+      summary: `Suppression de l'affichage : ${removedSummary?.label || String(prevData.label || optionId)}`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `catalogOptions/${optionId}`);
   }

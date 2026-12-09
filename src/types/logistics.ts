@@ -142,17 +142,18 @@ export function hasPermission(
   customRoles?: CatalogOption[]
 ): boolean {
   if (!role) return false;
-  if (ROLE_PERMISSIONS[role]) {
-    return ROLE_PERMISSIONS[role].includes(perm);
-  }
+  if (role === 'super_admin') return true;
   const custom = customRoles?.find((r) => r.category === 'user_role' && r.code === role);
   if (custom) {
-    if (custom.permissions && custom.permissions.length > 0) {
+    if (Array.isArray(custom.permissions)) {
       return custom.permissions.includes(perm);
     }
     if (custom.baseTemplate && ROLE_PERMISSIONS[custom.baseTemplate]) {
       return ROLE_PERMISSIONS[custom.baseTemplate].includes(perm);
     }
+  }
+  if (ROLE_PERMISSIONS[role]) {
+    return ROLE_PERMISSIONS[role].includes(perm);
   }
   return ROLE_PERMISSIONS.agent.includes(perm);
 }
@@ -164,11 +165,17 @@ export function isStaffRole(role: UserRole | undefined): boolean {
 
 export function isAdminRole(role: UserRole | undefined, customRoles?: CatalogOption[]): boolean {
   if (!role) return false;
-  if (['super_admin', 'admin', 'agency_manager'].includes(role)) return true;
+  if (role === 'super_admin') return true;
   const custom = customRoles?.find((r) => r.category === 'user_role' && r.code === role);
-  if (!custom) return false;
-  if (custom.permissions?.includes('view_admin_dashboard')) return true;
-  return Boolean(custom.baseTemplate && ['super_admin', 'admin', 'agency_manager'].includes(custom.baseTemplate));
+  if (custom) {
+    if (Array.isArray(custom.permissions)) {
+      return custom.permissions.includes('view_admin_dashboard');
+    }
+    if (custom.baseTemplate) {
+      return ['super_admin', 'admin', 'agency_manager'].includes(custom.baseTemplate);
+    }
+  }
+  return ['super_admin', 'admin', 'agency_manager'].includes(role);
 }
 
 export const PARCEL_STATUS_META: Record<
@@ -512,32 +519,123 @@ export interface CatalogOption {
   updatedAt?: unknown;
 }
 
+export interface ManageableCatalogItem {
+  id: string;
+  category: CatalogOptionCategory;
+  code: string;
+  label: string;
+  defaultLabel?: string;
+  isBuiltin: boolean;
+  hasCustomDoc: boolean;
+  isActive: boolean;
+  multiplier?: number;
+  baseTemplate?: string;
+  permissions?: Permission[];
+}
+
 export function buildMergedOptionList(
   builtinMap: Record<string, string>,
   customOptions: CatalogOption[],
   category: CatalogOptionCategory
 ): Array<{ value: string; label: string; isCustom: boolean; option?: CatalogOption }> {
-  const result: Array<{ value: string; label: string; isCustom: boolean; option?: CatalogOption }> = Object.entries(
-    builtinMap
-  ).map(([value, label]) => ({
-    value,
-    label,
-    isCustom: false,
-  }));
-  const seen = new Set(result.map((r) => r.value));
+  const customByCode = new Map<string, CatalogOption>();
   for (const opt of customOptions) {
-    if (opt.category !== category || opt.isActive === false) continue;
-    if (seen.has(opt.code)) {
-      const idx = result.findIndex((r) => r.value === opt.code);
-      if (idx >= 0) {
-        result[idx] = { value: opt.code, label: opt.label, isCustom: true, option: opt };
-      }
-    } else {
-      seen.add(opt.code);
-      result.push({ value: opt.code, label: opt.label, isCustom: true, option: opt });
+    if (opt.category === category) {
+      customByCode.set(opt.code, opt);
     }
   }
+
+  const result: Array<{ value: string; label: string; isCustom: boolean; option?: CatalogOption }> = [];
+  const seen = new Set<string>();
+
+  for (const [value, defaultLabel] of Object.entries(builtinMap)) {
+    const override = customByCode.get(value);
+    seen.add(value);
+    if (override && override.isActive === false) {
+      continue;
+    }
+    result.push({
+      value,
+      label: override?.label || defaultLabel,
+      isCustom: Boolean(override),
+      option: override,
+    });
+  }
+
+  for (const opt of customOptions) {
+    if (opt.category !== category || opt.isActive === false || seen.has(opt.code)) continue;
+    seen.add(opt.code);
+    result.push({
+      value: opt.code,
+      label: opt.label,
+      isCustom: true,
+      option: opt,
+    });
+  }
   return result;
+}
+
+export function buildManageableOptionList(
+  builtinMap: Record<string, string>,
+  customOptions: CatalogOption[],
+  category: CatalogOptionCategory
+): ManageableCatalogItem[] {
+  const customByCode = new Map<string, CatalogOption>();
+  for (const opt of customOptions) {
+    if (opt.category === category) {
+      customByCode.set(opt.code, opt);
+    }
+  }
+
+  const items: ManageableCatalogItem[] = [];
+  const seen = new Set<string>();
+
+  for (const [code, defaultLabel] of Object.entries(builtinMap)) {
+    const custom = customByCode.get(code);
+    seen.add(code);
+    items.push({
+      id: `${category}__${code}`,
+      category,
+      code,
+      label: custom?.label || defaultLabel,
+      defaultLabel,
+      isBuiltin: true,
+      hasCustomDoc: Boolean(custom),
+      isActive: custom ? custom.isActive !== false : true,
+      multiplier:
+        custom?.multiplier ??
+        (category === 'transport_mode'
+          ? code === 'express'
+            ? 1.45
+            : code === 'fret'
+            ? 0.85
+            : 1
+          : undefined),
+      baseTemplate: custom?.baseTemplate ?? (category === 'user_role' ? code : undefined),
+      permissions:
+        custom?.permissions ??
+        (category === 'user_role' ? ROLE_PERMISSIONS[code] || ROLE_PERMISSIONS.agent : undefined),
+    });
+  }
+
+  for (const opt of customOptions) {
+    if (opt.category !== category || seen.has(opt.code)) continue;
+    seen.add(opt.code);
+    items.push({
+      id: opt.id,
+      category,
+      code: opt.code,
+      label: opt.label,
+      isBuiltin: false,
+      hasCustomDoc: true,
+      isActive: opt.isActive !== false,
+      multiplier: opt.multiplier,
+      baseTemplate: opt.baseTemplate,
+      permissions: opt.permissions,
+    });
+  }
+
+  return items;
 }
 
 export function resolveOptionLabel(
