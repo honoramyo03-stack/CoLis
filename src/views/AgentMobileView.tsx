@@ -83,12 +83,19 @@ export function AgentMobileView() {
     try {
       const [ag, vh, px] = await Promise.all([
         fetchAgencies(),
-        fetchVehicles(),
+        fetchVehicles().catch(() => [] as Vehicle[]),
         fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions),
       ]);
       setAgencies(ag);
       setVehicles(vh);
       setParcels(px);
+    } catch (err) {
+      console.error('Operational data load error:', err);
+      pushNotification(
+        'Connexion lente ou temporairement indisponible : impossible de charger la liste des colis. Réessayez ou recherchez un code directement.',
+        'warning',
+        true
+      );
     } finally {
       setLoading(false);
     }

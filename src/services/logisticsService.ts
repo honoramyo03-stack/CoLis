@@ -879,19 +879,61 @@ export async function deleteUserProfileAdmin(uid: string): Promise<void> {
 }
 
 // --- Parcels ---
+function extractTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'object' && val !== null) {
+    if ('toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+      return (val as { toMillis: () => number }).toMillis();
+    }
+    if ('seconds' in val && typeof (val as { seconds: number }).seconds === 'number') {
+      return (val as { seconds: number }).seconds * 1000;
+    }
+  }
+  if (val instanceof Date) return val.getTime();
+  return 0;
+}
+
+function isTransientFirestoreError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code).toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code.includes('deadline-exceeded') ||
+    code.includes('unavailable') ||
+    msg.includes('exceeded the deadline') ||
+    msg.includes('deadline')
+  );
+}
+
 export async function fetchParcels(
   role: UserRole,
   uid: string,
   userPermissions?: Permission[]
 ): Promise<Parcel[]> {
+  const parcelsRef = collection(db, 'parcels');
+  const staff = isStaffRole(role, userPermissions);
   try {
-    const parcelsRef = collection(db, 'parcels');
-    const q = isStaffRole(role, userPermissions)
-      ? query(parcelsRef, orderBy('createdAt', 'desc'), limit(100))
-      : query(parcelsRef, where('createdByUid', '==', uid), limit(50));
+    const q = staff
+      ? query(parcelsRef, orderBy('createdAt', 'desc'), limit(50))
+      : query(parcelsRef, where('createdByUid', '==', uid), limit(30));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as Parcel);
   } catch (error) {
+    if (isTransientFirestoreError(error)) {
+      try {
+        await new Promise((r) => setTimeout(r, 350));
+        const fallbackQ = staff
+          ? query(parcelsRef, limit(35))
+          : query(parcelsRef, where('createdByUid', '==', uid), limit(25));
+        const retrySnap = await getDocs(fallbackQ);
+        const rows = retrySnap.docs.map((d) => d.data() as Parcel);
+        return rows.sort((a, b) => extractTimestampMs(b.createdAt) - extractTimestampMs(a.createdAt));
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.LIST, 'parcels');
+      }
+    }
     handleFirestoreError(error, OperationType.LIST, 'parcels');
   }
 }

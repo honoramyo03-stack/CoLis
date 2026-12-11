@@ -439,6 +439,13 @@ export function AdminDashboardView() {
       setDisputes(dp);
       setLogs(lg);
       setPortalAccessList(pa);
+    } catch (err) {
+      console.error('Admin data load error:', err);
+      pushNotification(
+        'Connexion lente : certaines données n’ont pas pu être chargées. Rechargez l’écran.',
+        'warning',
+        true
+      );
     } finally {
       setLoading(false);
     }
