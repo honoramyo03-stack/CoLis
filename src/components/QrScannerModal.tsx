@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, ImagePlus, QrCode, RefreshCw, X } from 'lucide-react';
+import { Camera, ExternalLink, ImagePlus, QrCode, RefreshCw, Upload, X } from 'lucide-react';
 
 interface QrScannerModalProps {
   onDetected: (trackingCode: string, method: 'qr' | 'barcode') => void;
@@ -25,71 +25,161 @@ function extractTrackingCode(raw: string): string {
   return trimmed.toUpperCase();
 }
 
+async function loadDrawableImage(
+  file: File
+): Promise<{ width: number; height: number; draw: (ctx: CanvasRenderingContext2D, sx: number, sy: number, sw: number, sh: number, dw: number, dh: number) => void; release: () => void }> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx, sx, sy, sw, sh, dw, dh) => ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, dw, dh),
+        release: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Image load failed'));
+    el.src = objectUrl;
+  });
+  return {
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    draw: (ctx, sx, sy, sw, sh, dw, dh) => ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh),
+    release: () => URL.revokeObjectURL(objectUrl),
+  };
+}
+
+function boostContrast(data: Uint8ClampedArray): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    const boosted = lum < 128 ? Math.max(0, lum * 0.65) : Math.min(255, 255 - (255 - lum) * 0.65);
+    out[i] = boosted;
+    out[i + 1] = boosted;
+    out[i + 2] = boosted;
+    out[i + 3] = 255;
+  }
+  return out;
+}
+
 export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cameraFileRef = useRef<HTMLInputElement | null>(null);
+  const galleryFileRef = useRef<HTMLInputElement | null>(null);
+
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [photoScanStatus, setPhotoScanStatus] = useState<string | null>(null);
+  const [scanningPhoto, setScanningPhoto] = useState(false);
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
   const [manualInput, setManualInput] = useState('');
+
+  const isInIframe = typeof window !== 'undefined' && (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
 
   const handleScanPhotoFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
+
+      setScanningPhoto(true);
       setPhotoScanStatus('Analyse du QR / code-barres en cours...');
 
+      let source: Awaited<ReturnType<typeof loadDrawableImage>> | null = null;
       try {
-        const bitmap = await createImageBitmap(file);
+        source = await loadDrawableImage(file);
+        const canvas = canvasRef.current || document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          setPhotoScanStatus("Canvas indisponible pour lire l'image.");
+          return;
+        }
+
         const BarcodeDetectorCtor = (window as unknown as {
           BarcodeDetector?: new (opts: { formats: string[] }) => {
-            detect: (src: ImageBitmap | HTMLCanvasElement) => Promise<Array<{ rawValue: string; format: string }>>;
+            detect: (src: HTMLCanvasElement) => Promise<Array<{ rawValue: string; format: string }>>;
           };
         }).BarcodeDetector;
+        const detector = BarcodeDetectorCtor
+          ? new BarcodeDetectorCtor({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] })
+          : null;
 
-        if (BarcodeDetectorCtor) {
-          try {
-            const detector = new BarcodeDetectorCtor({
-              formats: ['qr_code', 'code_128', 'code_39', 'ean_13'],
-            });
-            const hits = await detector.detect(bitmap);
-            if (hits.length > 0 && hits[0].rawValue) {
-              const code = extractTrackingCode(hits[0].rawValue);
-              const method = hits[0].format === 'qr_code' ? 'qr' : 'barcode';
-              bitmap.close();
-              onDetected(code, method);
-              return;
+        // Scan full frame + center crops at multiple target dimensions
+        const regions = [
+          { scaleCrop: 1.0, targets: [1400, 900, 600] },
+          { scaleCrop: 0.65, targets: [1000, 700] },
+          { scaleCrop: 0.42, targets: [800] },
+        ];
+
+        for (const region of regions) {
+          const sw = Math.max(1, Math.round(source.width * region.scaleCrop));
+          const sh = Math.max(1, Math.round(source.height * region.scaleCrop));
+          const sx = Math.max(0, Math.round((source.width - sw) / 2));
+          const sy = Math.max(0, Math.round((source.height - sh) / 2));
+
+          for (const maxDim of region.targets) {
+            const ratio = Math.min(1, maxDim / Math.max(sw, sh));
+            canvas.width = Math.max(1, Math.round(sw * ratio));
+            canvas.height = Math.max(1, Math.round(sh * ratio));
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            source.draw(ctx, sx, sy, sw, sh, canvas.width, canvas.height);
+
+            if (detector) {
+              try {
+                const hits = await detector.detect(canvas);
+                if (hits.length > 0 && hits[0].rawValue) {
+                  const code = extractTrackingCode(hits[0].rawValue);
+                  const method = hits[0].format === 'qr_code' ? 'qr' : 'barcode';
+                  onDetected(code, method);
+                  return;
+                }
+              } catch {
+                // Fall through to jsQR
+              }
             }
-          } catch {
-            // Fall through to jsQR canvas scan
-          }
-        }
 
-        const canvas = canvasRef.current || document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const scales = [1200, 800, 500];
-          for (const maxDim of scales) {
-            const ratio = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-            canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-            canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-            ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
             const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const qr = jsQR(imgData.data, imgData.width, imgData.height, {
+            const directQr = jsQR(imgData.data, imgData.width, imgData.height, {
               inversionAttempts: 'attemptBoth',
             });
-            if (qr?.data) {
-              bitmap.close();
-              onDetected(extractTrackingCode(qr.data), 'qr');
+            if (directQr?.data) {
+              onDetected(extractTrackingCode(directQr.data), 'qr');
+              return;
+            }
+
+            const contrasted = boostContrast(imgData.data);
+            const boostedQr = jsQR(contrasted, imgData.width, imgData.height, {
+              inversionAttempts: 'attemptBoth',
+            });
+            if (boostedQr?.data) {
+              onDetected(extractTrackingCode(boostedQr.data), 'qr');
               return;
             }
           }
         }
-        bitmap.close();
-        setPhotoScanStatus("Aucun QR code détecté sur la photo. Rapprochez-vous ou saisissez le code manuellement.");
+
+        setPhotoScanStatus(
+          "Aucun QR code détecté sur la photo. Placez le QR bien au centre et net, ou saisissez le code manuellement."
+        );
       } catch {
-        setPhotoScanStatus("Impossible de lire l'image sélectionnée.");
+        setPhotoScanStatus("Impossible de lire l'image sélectionnée. Essayez une autre photo ou la saisie manuelle.");
+      } finally {
+        source?.release();
+        setScanningPhoto(false);
       }
     },
     [onDetected]
@@ -119,7 +209,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
       setCameraError(null);
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraError(
-          "Caméra en direct indisponible dans ce navigateur. Utilisez « Photo QR » ou saisissez le code."
+          "Vidéo en direct indisponible dans cet aperçu. Utilisez le bouton Photo QR ci-dessous."
         );
         return;
       }
@@ -192,11 +282,13 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
         const errName = err instanceof Error ? err.name : '';
         if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
           setCameraError(
-            "Caméra en direct bloquée (autorisation ou aperçu intégré). Utilisez « Prendre une photo QR » ou saisissez le code ci-dessous."
+            isInIframe
+              ? "La vidéo en direct est bloquée dans l'aperçu intégré. Prenez directement une photo du QR code ci-dessous ou ouvrez l'application dans un onglet."
+              : "Autorisation caméra refusée par le navigateur. Autorisez la caméra dans Chrome ou scannez par photo ci-dessous."
           );
         } else {
           setCameraError(
-            "Caméra en direct indisponible sur cet appareil. Utilisez « Prendre une photo QR » ou saisissez le code ci-dessous."
+            "Caméra vidéo indisponible. Utilisez la capture photo QR ou saisissez le code ci-dessous."
           );
         }
       }
@@ -211,7 +303,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
         stream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [onDetected, cameraRetryKey]);
+  }, [onDetected, cameraRetryKey, isInIframe]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,21 +329,59 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-3.5">
+          <input
+            ref={cameraFileRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => void handleScanPhotoFile(e)}
+            className="sr-only"
+          />
+          <input
+            ref={galleryFileRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => void handleScanPhotoFile(e)}
+            className="sr-only"
+          />
+
           <div className="relative aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center">
             {cameraError ? (
-              <div className="p-5 text-center space-y-3 text-slate-200">
-                <QrCode className="w-10 h-10 mx-auto text-slate-400" />
-                <p className="text-xs sm:text-sm leading-relaxed">{cameraError}</p>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <div className="p-4 text-center space-y-3 text-slate-100 max-w-xs">
+                <QrCode className="w-9 h-9 mx-auto text-emerald-400" />
+                <p className="text-xs leading-relaxed text-slate-200">{cameraError}</p>
+                <div className="flex flex-col gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setCameraRetryKey((k) => k + 1)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-lg min-h-[38px]"
+                    disabled={scanningPhoto}
+                    onClick={() => cameraFileRef.current?.click()}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl min-h-[42px]"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Réessayer caméra
+                    <Camera className="w-4 h-4" />
+                    {scanningPhoto ? 'Analyse en cours...' : 'Prendre une photo QR'}
                   </button>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCameraRetryKey((k) => k + 1)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-lg min-h-[36px]"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Réessayer vidéo
+                    </button>
+                    {isInIframe && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-white bg-slate-700 hover:bg-slate-600 rounded-lg min-h-[36px]"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Plein écran
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -268,17 +398,26 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
             <canvas ref={canvasRef} className="hidden" />
           </div>
 
-          <label className="w-full flex items-center justify-center gap-2 px-4 py-3 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl cursor-pointer min-h-[44px]">
-            <ImagePlus className="w-4 h-4 text-emerald-700" />
-            Prendre une photo du QR / Code-barres
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => void handleScanPhotoFile(e)}
-              className="hidden"
-            />
-          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={scanningPhoto}
+              onClick={() => cameraFileRef.current?.click()}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl min-h-[44px]"
+            >
+              <ImagePlus className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Photo caméra</span>
+            </button>
+            <button
+              type="button"
+              disabled={scanningPhoto}
+              onClick={() => galleryFileRef.current?.click()}
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl min-h-[44px]"
+            >
+              <Upload className="w-4 h-4 text-slate-600 shrink-0" />
+              <span>Choisir image</span>
+            </button>
+          </div>
 
           {photoScanStatus && (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">

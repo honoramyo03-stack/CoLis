@@ -1397,31 +1397,106 @@ export async function updateParcelCheckpoint(
           'parcelCount', 'weightKg', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod',
           'paymentStatus', 'status', 'createdByUid', 'createdAt', 'updatedAt',
         ];
-        const merged = { ...(parcel as unknown as Record<string, unknown>), ...parcelUpdates };
+        let liveParcel: Record<string, unknown> = parcel as unknown as Record<string, unknown>;
+        try {
+          const freshSnap = await getDoc(parcelRef);
+          if (freshSnap.exists()) {
+            liveParcel = freshSnap.data() as Record<string, unknown>;
+          }
+        } catch {
+          // fallback to passed parcel
+        }
+        let userSummary = 'user:unreadable';
+        try {
+          const userSnap = await getDoc(doc(db, 'users', actor.uid));
+          if (userSnap.exists()) {
+            const ud = userSnap.data() as Record<string, unknown>;
+            const perms = Array.isArray(ud.permissions) ? ud.permissions.join(',') : 'none';
+            userSummary = `user:role=${String(ud.role)},status=${String(ud.status)},perms=[${perms}]`;
+          } else {
+            userSummary = 'user:missing';
+          }
+        } catch (uErr) {
+          userSummary = `user:err=${uErr instanceof Error ? uErr.message : String(uErr)}`;
+        }
+
+        const merged = { ...liveParcel, ...parcelUpdates };
         const extraKeys = Object.keys(merged).filter((k) => !allowedKeys.has(k));
         const missingKeys = requiredKeys.filter((k) => !(k in merged));
         const valueIssues: string[] = [];
-        if (typeof merged.parcelCount !== 'number' || !Number.isInteger(merged.parcelCount) || merged.parcelCount < 1) {
+
+        const checkStr = (key: string, maxLen: number, required = true, minLen = 0) => {
+          const v = merged[key];
+          if (!required && (v === undefined || v === null)) return;
+          if (typeof v !== 'string') {
+            valueIssues.push(`${key}:notStr(${v === null ? 'null' : typeof v})`);
+            return;
+          }
+          if (v.length < minLen || v.length > maxLen) {
+            valueIssues.push(`${key}:len=${v.length}`);
+          }
+        };
+
+        checkStr('trackingCode', 32, true, 6);
+        checkStr('originAgencyId', 64, true);
+        checkStr('originAgencyName', 120, true);
+        checkStr('destinationAgencyId', 64, true);
+        checkStr('destinationAgencyName', 120, true);
+        checkStr('currentAgencyId', 64, false);
+        checkStr('currentAgencyName', 120, false);
+        checkStr('senderName', 140, true);
+        checkStr('senderPhone', 40, true);
+        checkStr('recipientName', 140, true);
+        checkStr('recipientPhone', 40, true);
+        checkStr('deliveryAddress', 240, false);
+        checkStr('pickupPoint', 140, false);
+        checkStr('contentDescription', 400, true);
+        checkStr('dimensions', 64, false);
+        checkStr('transportMode', 64, true);
+        checkStr('paymentMethod', 64, true);
+        checkStr('receiptNumber', 64, false);
+        checkStr('assignedAgentUid', 128, false);
+        checkStr('assignedAgentName', 120, false);
+        checkStr('assignedVehicleId', 64, false);
+        checkStr('assignedVehiclePlate', 32, false);
+        checkStr('parcelPhotoDataUrl', 950000, false);
+        checkStr('deliveryPhotoDataUrl', 950000, false);
+        checkStr('recipientSignatureDataUrl', 600000, false);
+        checkStr('internalComments', 1000, false);
+        checkStr('createdByUid', 128, true, 1);
+
+        if (typeof merged.parcelCount !== 'number' || !Number.isFinite(merged.parcelCount) || merged.parcelCount < 1 || merged.parcelCount > 1000) {
           valueIssues.push(`parcelCount=${String(merged.parcelCount)}`);
         }
-        if (typeof merged.weightKg !== 'number' || merged.weightKg <= 0) {
+        if (typeof merged.weightKg !== 'number' || !Number.isFinite(merged.weightKg) || merged.weightKg <= 0 || merged.weightKg > 25000) {
           valueIssues.push(`weightKg=${String(merged.weightKg)}`);
+        }
+        if (merged.declaredValueMGA !== undefined && merged.declaredValueMGA !== null && (typeof merged.declaredValueMGA !== 'number' || !Number.isFinite(merged.declaredValueMGA) || merged.declaredValueMGA < 0)) {
+          valueIssues.push(`declaredValueMGA=${String(merged.declaredValueMGA)}`);
         }
         if (typeof merged.fragile !== 'boolean') {
           valueIssues.push(`fragile=${typeof merged.fragile}`);
         }
-        if (typeof merged.priceMGA !== 'number' || merged.priceMGA < 0) {
+        if (typeof merged.priceMGA !== 'number' || !Number.isFinite(merged.priceMGA) || merged.priceMGA < 0) {
           valueIssues.push(`priceMGA=${String(merged.priceMGA)}`);
         }
-        if (typeof merged.parcelPhotoDataUrl === 'string' && merged.parcelPhotoDataUrl.length > 950000) {
-          valueIssues.push(`parcelPhotoLen=${merged.parcelPhotoDataUrl.length}`);
+        if (!['paye', 'non_paye', 'partiel'].includes(String(merged.paymentStatus))) {
+          valueIssues.push(`paymentStatus=${String(merged.paymentStatus)}`);
         }
-        if (!merged.createdAt || typeof merged.createdAt !== 'object') {
-          valueIssues.push(`createdAt=${typeof merged.createdAt}`);
+        if (merged.disputeStatus !== undefined && merged.disputeStatus !== null && !['', 'aucun', 'ouvert', 'resolu'].includes(String(merged.disputeStatus))) {
+          valueIssues.push(`disputeStatus=${String(merged.disputeStatus)}`);
         }
-        if (!merged.createdByUid || typeof merged.createdByUid !== 'string') {
-          valueIssues.push(`createdByUid=${String(merged.createdByUid)}`);
+        if (merged.isArchived !== undefined && merged.isArchived !== null && typeof merged.isArchived !== 'boolean') {
+          valueIssues.push(`isArchived=${typeof merged.isArchived}`);
         }
+        if (merged.photoCount !== undefined && merged.photoCount !== null && (typeof merged.photoCount !== 'number' || !Number.isFinite(merged.photoCount) || merged.photoCount < 0 || merged.photoCount > 10000)) {
+          valueIssues.push(`photoCount=${String(merged.photoCount)}`);
+        }
+        const ca = merged.createdAt as { seconds?: unknown; toDate?: unknown } | null | undefined;
+        if (!ca || typeof ca !== 'object' || (typeof ca.seconds !== 'number' && typeof ca.toDate !== 'function')) {
+          valueIssues.push(`createdAt=${ca === null ? 'null' : typeof ca}`);
+        }
+
         const parcelShape = Object.fromEntries(
           Object.entries(merged).map(([k, v]) => [
             k,
@@ -1437,6 +1512,7 @@ export async function updateParcelCheckpoint(
           extraKeys,
           missingKeys,
           valueIssues,
+          userSummary,
           parcelShape,
           parcelUpdateKeys: Object.keys(parcelUpdates),
         });
@@ -1444,6 +1520,7 @@ export async function updateParcelCheckpoint(
           extraKeys.length ? `extra:[${extraKeys.join(',')}]` : '',
           missingKeys.length ? `missing:[${missingKeys.join(',')}]` : '',
           valueIssues.length ? `issues:[${valueIssues.join(',')}]` : '',
+          !extraKeys.length && !missingKeys.length && !valueIssues.length ? userSummary : '',
         ]
           .filter(Boolean)
           .join(' ');

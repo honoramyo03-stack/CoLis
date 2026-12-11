@@ -419,7 +419,7 @@ service cloud.firestore {
         && (!('deliveryAddress' in data) || data.deliveryAddress == null || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
         && (!('pickupPoint' in data) || data.pickupPoint == null || (data.pickupPoint is string && data.pickupPoint.size() <= 140))
         && data.contentDescription is string && data.contentDescription.size() <= 400
-        && data.parcelCount is int && data.parcelCount >= 1 && data.parcelCount <= 500
+        && data.parcelCount is number && data.parcelCount >= 1 && data.parcelCount <= 1000
         && data.weightKg is number && data.weightKg > 0 && data.weightKg <= 25000
         && (!('dimensions' in data) || data.dimensions == null || (data.dimensions is string && data.dimensions.size() <= 64))
         && (!('declaredValueMGA' in data) || data.declaredValueMGA == null || (data.declaredValueMGA is number && data.declaredValueMGA >= 0))
@@ -440,7 +440,7 @@ service cloud.firestore {
         && (!('internalComments' in data) || data.internalComments == null || (data.internalComments is string && data.internalComments.size() <= 1000))
         && (!('disputeStatus' in data) || data.disputeStatus == null || (data.disputeStatus in ['', 'aucun', 'ouvert', 'resolu']))
         && (!('isArchived' in data) || data.isArchived == null || (data.isArchived is bool))
-        && (!('photoCount' in data) || data.photoCount == null || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
+        && (!('photoCount' in data) || data.photoCount == null || (data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 10000))
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
