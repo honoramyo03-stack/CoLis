@@ -33,54 +33,159 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Strict verified session (Google / verified email) for high-trust privilege claims
     function isVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Verified email OR Admin-provisioned Email/Password login
+    function isVerifiedOrPassword() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function hasTokenEmail() {
+      return 'email' in request.auth.token && request.auth.token.email is string;
     }
 
     function isOwner(uid) {
       return isVerified() && request.auth.uid == uid;
     }
 
+    function isSessionOwner(uid) {
+      return isVerifiedOrPassword() && request.auth.uid == uid;
+    }
+
     function isSuperAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'honoramyo01@gmail.com' ||
+        (hasTokenEmail() && request.auth.token.email == 'honoramyo01@gmail.com') ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin')
       );
     }
 
+    function resToUser(userRes) {
+      return userRes != null ? userRes.data : null;
+    }
+
+    function getAuthUserData() {
+      return resToUser(get(/databases/$(database)/documents/users/$(request.auth.uid)));
+    }
+
+    function isActiveUserData(u) {
+      return u != null && ('status' in u) && u.status == 'active';
+    }
+
+    function userDataIsAdmin(u) {
+      return isActiveUserData(u) && u.role in ['super_admin', 'admin'];
+    }
+
+    function userDataHasPerm(u, perm) {
+      return isActiveUserData(u) && (
+        u.role in ['super_admin', 'admin'] ||
+        (('permissions' in u) && u.permissions is list && perm in u.permissions) ||
+        (!('permissions' in u) && (
+          (u.role == 'agency_manager' && perm in ['view_admin_dashboard', 'manage_parcels', 'register_parcel', 'deliver_parcel', 'override_status', 'manage_vehicles', 'manage_customers', 'view_reports', 'manage_disputes', 'agent_scan']) ||
+          (!(u.role in ['client', 'recipient', 'agency_manager']) && perm in ['agent_scan', 'deliver_parcel'])
+        ))
+      );
+    }
+
+    function userDataIsAgencyManager(u) {
+      return userDataHasPerm(u, 'register_parcel') || (
+        isActiveUserData(u) && u.role == 'agency_manager'
+      );
+    }
+
+    function userDataIsOperationalStaff(u) {
+      return isActiveUserData(u) && (
+        !(u.role in ['client', 'recipient']) ||
+        (('permissions' in u) && u.permissions is list && (
+          'agent_scan' in u.permissions ||
+          'manage_parcels' in u.permissions ||
+          'view_admin_dashboard' in u.permissions
+        ))
+      );
+    }
+
+    function userDataCanManageParcels(u) {
+      return isActiveUserData(u) && (
+        u.role in ['super_admin', 'admin'] ||
+        (('permissions' in u) && u.permissions is list && (
+          'manage_parcels' in u.permissions ||
+          'override_status' in u.permissions
+        )) ||
+        (!('permissions' in u) && u.role == 'agency_manager')
+      );
+    }
+
+    function userDataIsFieldAgentOnly(u) {
+      return isActiveUserData(u)
+        && !userDataIsAdmin(u)
+        && !userDataHasPerm(u, 'register_parcel')
+        && u.role in ['agent', 'driver', 'courier'];
+    }
+
     function isAdmin() {
-      return isVerified() && (
+      return isSuperAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isVerifiedOrPassword() && userDataIsAdmin(getAuthUserData()));
+    }
+
+    function hasPerm(perm) {
+      return isVerifiedOrPassword() && (
         isSuperAdmin() ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['super_admin', 'admin'] &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        userDataHasPerm(getAuthUserData(), perm)
+      );
+    }
+
+    function canManageParcelUpdateWithUser(u) {
+      return userDataIsOperationalStaff(u) && (
+        userDataCanManageParcels(u) ||
+        (
+          !(existing().status in ['livre', 'annule']) &&
+          (incoming().status != 'livre' || userDataHasPerm(u, 'deliver_parcel')) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'currentAgencyId', 'currentAgencyName', 'assignedAgentUid', 'assignedAgentName',
+            'assignedVehicleId', 'assignedVehiclePlate', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
+            'paymentStatus', 'internalComments', 'disputeStatus', 'updatedAt'
+          ])
+        )
+      );
+    }
+
+    function canUpdateParcel() {
+      return isVerifiedOrPassword() && (
+        isSuperAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        canManageParcelUpdateWithUser(getAuthUserData())
       );
     }
 
     function isAgencyManager() {
-      return isVerified() && (
-        isAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'agency_manager' &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
+      return isVerifiedOrPassword() && (
+        isSuperAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        userDataIsAgencyManager(getAuthUserData())
       );
     }
 
     function isOperationalStaff() {
-      return isVerified() && (
-        isAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['client', 'recipient']) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
+      return isVerifiedOrPassword() && (
+        isSuperAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        userDataIsOperationalStaff(getAuthUserData())
       );
     }
 
     function isFieldAgentOnly() {
-      return isVerified() && !isAdmin() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['agent', 'driver', 'courier'];
+      return isVerifiedOrPassword()
+        && !isSuperAdmin()
+        && !(isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        && userDataIsFieldAgentOnly(getAuthUserData());
     }
 
     function isValidPortalInvite(portalKey, targetRole) {
@@ -91,6 +196,33 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/portalAccess/$(portalKey)).data.role == targetRole;
     }
 
+    function isValidStaffInviteClaim(invId, data) {
+      return isVerified()
+        && hasTokenEmail()
+        && isValidId(invId)
+        && exists(/databases/$(database)/documents/staffInvites/$(invId))
+        && get(/databases/$(database)/documents/staffInvites/$(invId)).data.status == 'active'
+        && get(/databases/$(database)/documents/staffInvites/$(invId)).data.email == request.auth.token.email.lower()
+        && data.role == get(/databases/$(database)/documents/staffInvites/$(invId)).data.role
+        && (
+          (!('permissions' in get(/databases/$(database)/documents/staffInvites/$(invId)).data) && !('permissions' in data)) ||
+          (('permissions' in get(/databases/$(database)/documents/staffInvites/$(invId)).data)
+            && ('permissions' in data)
+            && data.permissions == get(/databases/$(database)/documents/staffInvites/$(invId)).data.permissions)
+        );
+    }
+
+    function isValidPermissionList(perms) {
+      return perms is list
+        && perms.size() <= 20
+        && perms.hasOnly([
+          'view_admin_dashboard', 'manage_parcels', 'override_status', 'delete_parcel',
+          'manage_agents', 'manage_agencies', 'manage_vehicles', 'manage_customers',
+          'manage_tariffs', 'view_reports', 'manage_disputes', 'agent_scan',
+          'register_parcel', 'deliver_parcel', 'file_dispute'
+        ]);
+    }
+
     function isValidTimestamp(val) {
       return val is timestamp;
     }
@@ -98,12 +230,13 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'agencyId', 'agencyName', 'status', 'pinCode', 'badgeNumber', 'jobTitle', 'address', 'notes', 'portalKey', 'photoCount', 'lastDevice', 'lastLoginAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'permissions', 'agencyId', 'agencyName', 'status', 'pinCode', 'badgeNumber', 'jobTitle', 'address', 'notes', 'portalKey', 'photoCount', 'lastDevice', 'lastLoginAt', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && isValidId(data.role) && data.role.size() >= 2 && data.role.size() <= 64
+        && (!('permissions' in data) || isValidPermissionList(data.permissions))
         && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
         && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 120))
         && data.status in ['active', 'blocked', 'inactive']
@@ -112,11 +245,41 @@ service cloud.firestore {
         && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 80))
         && (!('address' in data) || (data.address is string && data.address.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && (!('portalKey' in data) || (data.portalKey is string && data.portalKey.size() <= 64))
+        && (!('portalKey' in data) || (data.portalKey is string && data.portalKey.size() <= 128))
         && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && (!('lastDevice' in data) || (data.lastDevice is string && data.lastDevice.size() <= 200))
         && (!('lastLoginAt' in data) || isValidTimestamp(data.lastLoginAt))
         && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'permissions', 'agencyId', 'agencyName', 'status', 'pinCode', 'badgeNumber', 'jobTitle', 'phone', 'address', 'notes', 'legacyUid', 'updatedAt'])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidId(data.role) && data.role.size() >= 2 && data.role.size() <= 64
+        && (!('permissions' in data) || isValidPermissionList(data.permissions))
+        && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
+        && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 120))
+        && data.status in ['active', 'blocked', 'inactive']
+        && (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 12))
+        && (!('badgeNumber' in data) || (data.badgeNumber is string && data.badgeNumber.size() <= 32))
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 80))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('legacyUid' in data) || (data.legacyUid is string && data.legacyUid.size() <= 128))
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffAlias(data) {
+      return data.keys().hasAll(['id', 'loginEmail', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'loginEmail', 'status', 'updatedAt'])
+        && isValidId(data.id)
+        && data.loginEmail is string && data.loginEmail.size() >= 3 && data.loginEmail.size() <= 200
+        && data.status in ['active', 'blocked', 'inactive']
         && isValidTimestamp(data.updatedAt);
     }
 
@@ -271,9 +434,9 @@ service cloud.firestore {
         && (!('assignedAgentName' in data) || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
         && (!('assignedVehicleId' in data) || (data.assignedVehicleId is string && data.assignedVehicleId.size() <= 64))
         && (!('assignedVehiclePlate' in data) || (data.assignedVehiclePlate is string && data.assignedVehiclePlate.size() <= 32))
-        && (!('parcelPhotoDataUrl' in data) || (data.parcelPhotoDataUrl is string && data.parcelPhotoDataUrl.size() <= 300000))
-        && (!('deliveryPhotoDataUrl' in data) || (data.deliveryPhotoDataUrl is string && data.deliveryPhotoDataUrl.size() <= 300000))
-        && (!('recipientSignatureDataUrl' in data) || (data.recipientSignatureDataUrl is string && data.recipientSignatureDataUrl.size() <= 150000))
+        && (!('parcelPhotoDataUrl' in data) || (data.parcelPhotoDataUrl is string && data.parcelPhotoDataUrl.size() <= 700000))
+        && (!('deliveryPhotoDataUrl' in data) || (data.deliveryPhotoDataUrl is string && data.deliveryPhotoDataUrl.size() <= 700000))
+        && (!('recipientSignatureDataUrl' in data) || (data.recipientSignatureDataUrl is string && data.recipientSignatureDataUrl.size() <= 400000))
         && (!('internalComments' in data) || (data.internalComments is string && data.internalComments.size() <= 1000))
         && (!('disputeStatus' in data) || (data.disputeStatus in ['aucun', 'ouvert', 'resolu']))
         && (!('isArchived' in data) || (data.isArchived is bool))
@@ -296,7 +459,7 @@ service cloud.firestore {
         && data.checkpointName is string && data.checkpointName.size() <= 120
         && isValidId(data.actorUid) && data.actorUid == request.auth.uid
         && data.actorName is string && data.actorName.size() <= 120
-        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.actorRole is string && data.actorRole.size() <= 64
         && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 64))
         && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 32))
         && data.scanMethod in ['qr', 'barcode', 'manual', 'admin_override', 'creation']
@@ -318,7 +481,7 @@ service cloud.firestore {
         && data.corridorProgress is int && data.corridorProgress >= 0 && data.corridorProgress <= 100
         && (!('parcelCount' in data) || (data.parcelCount is int && data.parcelCount >= 1))
         && (!('weightKg' in data) || (data.weightKg is number && data.weightKg > 0))
-        && (!('transportMode' in data) || (data.transportMode is string && data.transportMode.size() <= 32))
+        && (!('transportMode' in data) || (data.transportMode is string && data.transportMode.size() <= 64))
         && (!('fragile' in data) || (data.fragile is bool))
         && (!('recipientInitials' in data) || (data.recipientInitials is string && data.recipientInitials.size() <= 24))
         && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32))
@@ -363,7 +526,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && isValidId(data.actorUid) && data.actorUid == request.auth.uid
         && data.actorName is string && data.actorName.size() <= 120
-        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.actorRole is string && data.actorRole.size() <= 64
         && data.action is string && data.action.size() <= 120
         && (!('targetCode' in data) || (data.targetCode is string && data.targetCode.size() <= 64))
         && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
@@ -419,7 +582,7 @@ service cloud.firestore {
         && (!('description' in data) || (data.description is string && data.description.size() <= 200))
         && (!('baseTemplate' in data) || (data.baseTemplate is string && data.baseTemplate.size() <= 64))
         && (!('multiplier' in data) || (data.multiplier is number && data.multiplier >= 0.1 && data.multiplier <= 20))
-        && (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 20 && data.permissions.hasOnly(['view_admin_dashboard', 'manage_parcels', 'override_status', 'delete_parcel', 'manage_agents', 'manage_agencies', 'manage_vehicles', 'manage_customers', 'manage_tariffs', 'view_reports', 'manage_disputes', 'agent_scan', 'register_parcel', 'deliver_parcel', 'file_dispute'])))
+        && (!('permissions' in data) || isValidPermissionList(data.permissions))
         && data.isActive is bool
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -428,41 +591,76 @@ service cloud.firestore {
     // --- Collection Rules ---
 
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isVerified() && isValidId(uid) && isValidUserProfile(incoming())
+      allow get: if isValidId(uid) && (isSessionOwner(uid) || isAdmin() || hasPerm('manage_agents'));
+      allow list: if isAdmin() || hasPerm('manage_agents');
+      allow create: if isVerifiedOrPassword() && isValidId(uid) && isValidUserProfile(incoming())
         && incoming().uid == uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isOwner(uid) && incoming().role == 'client' && incoming().status == 'active') ||
-          (isOwner(uid) && ('portalKey' in incoming()) && isValidPortalInvite(incoming().portalKey, incoming().role) && incoming().status == 'active') ||
-          isAdmin()
+          (isSessionOwner(uid) && incoming().role == 'client' && incoming().status == 'active' && !('permissions' in incoming())) ||
+          (isOwner(uid) && ('portalKey' in incoming()) && isValidStaffInviteClaim(incoming().portalKey, incoming()) && incoming().status == 'active') ||
+          (isOwner(uid) && ('portalKey' in incoming()) && isValidPortalInvite(incoming().portalKey, incoming().role) && incoming().status == 'active' && !('permissions' in incoming())) ||
+          isAdmin() ||
+          (hasPerm('manage_agents') && !(incoming().role in ['super_admin', 'admin']))
         );
-      allow update: if isVerified() && isValidId(uid) && isValidUserProfile(incoming())
+      allow update: if isVerifiedOrPassword() && isValidId(uid) && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(uid) && incoming().role == existing().role && incoming().status == existing().status
+          (hasPerm('manage_agents') && !(existing().role in ['super_admin', 'admin']) && !(incoming().role in ['super_admin', 'admin'])) ||
+          (isSessionOwner(uid) && incoming().role == existing().role && incoming().status == existing().status
+            && (!('permissions' in incoming()) ? !('permissions' in existing()) : (('permissions' in existing()) && incoming().permissions == existing().permissions))
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'lastDevice', 'lastLoginAt', 'updatedAt'])) ||
+          (isOwner(uid) && existing().role == 'client' && ('portalKey' in incoming())
+            && isValidStaffInviteClaim(incoming().portalKey, incoming())
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'portalKey', 'agencyId', 'agencyName', 'pinCode', 'badgeNumber', 'jobTitle', 'lastDevice', 'lastLoginAt', 'updatedAt'])) ||
           (isOwner(uid) && existing().role == 'client' && ('portalKey' in incoming())
             && isValidPortalInvite(incoming().portalKey, incoming().role)
             && incoming().status == existing().status
+            && !('permissions' in incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'portalKey', 'agencyId', 'agencyName', 'lastDevice', 'lastLoginAt', 'updatedAt']))
         );
-      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid && existing().role != 'super_admin';
+      allow delete: if isValidId(uid) && uid != request.auth.uid && existing().role != 'super_admin'
+        && (isAdmin() || (hasPerm('manage_agents') && existing().role != 'admin'));
 
       match /photos/{photoId} {
-        allow get: if isVerified() && isValidId(uid) && isValidId(photoId) && (isOwner(uid) || isAdmin());
-        allow list: if isVerified() && isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if isAdmin() && isValidId(uid) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow get: if isVerifiedOrPassword() && isValidId(uid) && isValidId(photoId) && (isSessionOwner(uid) || isAdmin() || hasPerm('manage_agents'));
+        allow list: if isVerifiedOrPassword() && isValidId(uid) && (isSessionOwner(uid) || isAdmin() || hasPerm('manage_agents'));
+        allow create: if (isAdmin() || hasPerm('manage_agents')) && isValidId(uid) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/users/$(uid));
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(uid) && isValidId(photoId);
+        allow delete: if (isAdmin() || hasPerm('manage_agents')) && isValidId(uid) && isValidId(photoId);
       }
+    }
+
+    match /staffInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() ||
+        hasPerm('manage_agents') ||
+        (isVerified() && hasTokenEmail() && (resource == null || existing().email == request.auth.token.email.lower()))
+      );
+      allow list: if isAdmin() || hasPerm('manage_agents');
+      allow create, update: if isValidId(inviteId) && isValidStaffInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (hasPerm('manage_agents') && !(incoming().role in ['super_admin', 'admin'])));
+      allow delete: if isValidId(inviteId) && (
+        isAdmin() || (hasPerm('manage_agents') && !(existing().role in ['super_admin', 'admin']))
+      );
+    }
+
+    match /staffAliases/{aliasId} {
+      allow get: if isValidId(aliasId);
+      allow list: if false;
+      allow create, update: if (isAdmin() || hasPerm('manage_agents')) && isValidId(aliasId) && isValidStaffAlias(incoming())
+        && incoming().id == aliasId
+        && incoming().updatedAt == request.time;
+      allow delete: if (isAdmin() || hasPerm('manage_agents')) && isValidId(aliasId);
     }
 
     match /admins/{uid} {
@@ -474,26 +672,26 @@ service cloud.firestore {
 
     match /portalAccess/{portalKey} {
       allow get: if isVerified() && isValidId(portalKey);
-      allow list: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(portalKey) && isValidPortalAccess(incoming())
+      allow list: if isAdmin() || hasPerm('manage_agents');
+      allow create, update: if (isAdmin() || hasPerm('manage_agents')) && isValidId(portalKey) && isValidPortalAccess(incoming())
         && incoming().id == portalKey
         && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidId(portalKey);
     }
 
     match /counters/{dateKey} {
-      allow get: if isVerified() && isValidDateKey(dateKey);
+      allow get: if isVerifiedOrPassword() && isValidDateKey(dateKey);
       allow list: if false;
-      allow create: if isVerified() && isValidDateKey(dateKey) && isValidDailyCounter(incoming())
+      allow create: if isVerifiedOrPassword() && isValidDateKey(dateKey) && isValidDailyCounter(incoming())
         && !isFieldAgentOnly()
         && incoming().dateKey == dateKey
-        && (isAdmin() || incoming().lastSeq == 1)
+        && (isAdmin() || hasPerm('register_parcel') || incoming().lastSeq == 1)
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidDateKey(dateKey) && isValidDailyCounter(incoming())
+      allow update: if isVerifiedOrPassword() && isValidDateKey(dateKey) && isValidDailyCounter(incoming())
         && !isFieldAgentOnly()
         && incoming().dateKey == existing().dateKey
         && incoming().lastSeq <= 5000
-        && (isAdmin() || incoming().lastSeq == existing().lastSeq + 1)
+        && (isAdmin() || hasPerm('register_parcel') || incoming().lastSeq == existing().lastSeq + 1)
         && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidDateKey(dateKey);
     }
@@ -501,89 +699,88 @@ service cloud.firestore {
     match /agencies/{agencyId} {
       allow get: if isValidId(agencyId);
       allow list: if true;
-      allow create: if isAdmin() && isValidId(agencyId) && isValidAgency(incoming())
+      allow create: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(agencyId) && isValidAgency(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(agencyId) && isValidAgency(incoming())
+      allow update: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(agencyId) && isValidAgency(incoming())
         && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(agencyId);
+      allow delete: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(agencyId);
 
       match /photos/{photoId} {
-        allow get: if isVerified() && isValidId(agencyId) && isValidId(photoId);
-        allow list: if isVerified() && isValidId(agencyId);
-        allow create: if isAdmin() && isValidId(agencyId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow get: if isVerifiedOrPassword() && isValidId(agencyId) && isValidId(photoId);
+        allow list: if isVerifiedOrPassword() && isValidId(agencyId);
+        allow create: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(agencyId) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/agencies/$(agencyId));
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(agencyId) && isValidId(photoId);
+        allow delete: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(agencyId) && isValidId(photoId);
       }
     }
 
     match /tariffs/{tariffId} {
       allow get: if isValidId(tariffId);
       allow list: if true;
-      allow create, update: if isAdmin() && isValidId(tariffId) && isValidTariff(incoming())
+      allow create, update: if (isAdmin() || hasPerm('manage_tariffs')) && isValidId(tariffId) && isValidTariff(incoming())
         && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(tariffId);
+      allow delete: if (isAdmin() || hasPerm('manage_tariffs')) && isValidId(tariffId);
     }
 
     match /vehicles/{vehicleId} {
       allow get: if isOperationalStaff() && isValidId(vehicleId);
       allow list: if isOperationalStaff();
-      allow create: if isAdmin() && isValidId(vehicleId) && isValidVehicle(incoming())
+      allow create: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(vehicleId) && isValidVehicle(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isOperationalStaff() && isValidId(vehicleId) && isValidVehicle(incoming())
         && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isAdmin() || hasPerm('manage_vehicles') ||
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentAgencyId', 'nextAgencyId', 'updatedAt'])
         );
-      allow delete: if isAdmin() && isValidId(vehicleId);
+      allow delete: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(vehicleId);
 
       match /photos/{photoId} {
         allow get: if isOperationalStaff() && isValidId(vehicleId) && isValidId(photoId);
         allow list: if isOperationalStaff() && isValidId(vehicleId);
-        allow create: if isAdmin() && isValidId(vehicleId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow create: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(vehicleId) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/vehicles/$(vehicleId));
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(vehicleId) && isValidId(photoId);
+        allow delete: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(vehicleId) && isValidId(photoId);
       }
     }
 
     match /customers/{customerId} {
       allow get: if isOperationalStaff() && isValidId(customerId);
       allow list: if isOperationalStaff();
-      allow create: if isOperationalStaff() && isValidId(customerId) && isValidCustomer(incoming())
+      allow create: if (isOperationalStaff() || hasPerm('manage_customers')) && isValidId(customerId) && isValidCustomer(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isAdmin() || incoming().isBlocked == false);
-      allow update: if isOperationalStaff() && isValidId(customerId) && isValidCustomer(incoming())
+        && (isAdmin() || hasPerm('manage_customers') || incoming().isBlocked == false);
+      allow update: if (isOperationalStaff() || hasPerm('manage_customers')) && isValidId(customerId) && isValidCustomer(incoming())
         && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isAdmin() || hasPerm('manage_customers') ||
           (incoming().isBlocked == existing().isBlocked && incoming().diff(existing()).affectedKeys().hasOnly(['totalParcels', 'notes', 'updatedAt']))
         );
-      allow delete: if isAdmin() && isValidId(customerId);
+      allow delete: if (isAdmin() || hasPerm('manage_customers')) && isValidId(customerId);
 
       match /photos/{photoId} {
         allow get: if isOperationalStaff() && isValidId(customerId) && isValidId(photoId);
         allow list: if isOperationalStaff() && isValidId(customerId);
-        allow create: if isOperationalStaff() && isValidId(customerId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow create: if (isOperationalStaff() || hasPerm('manage_customers')) && isValidId(customerId) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/customers/$(customerId));
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(customerId) && isValidId(photoId);
+        allow delete: if (isAdmin() || hasPerm('manage_customers')) && isValidId(customerId) && isValidId(photoId);
       }
     }
 
     match /parcels/{parcelId} {
-      allow get: if isVerified() && isValidId(parcelId) && (
+      allow get: if isVerifiedOrPassword() && isValidId(parcelId) && (
         isOperationalStaff() || existing().createdByUid == request.auth.uid
       );
-      allow list: if isVerified() && (
+      allow list: if isVerifiedOrPassword() && (
         isOperationalStaff() || resource.data.createdByUid == request.auth.uid
       );
-      // Field agents (agent, driver, courier) CANNOT create parcels; only Admin/Manager or Client request
-      allow create: if isVerified() && isValidId(parcelId) && isValidParcel(incoming())
+      allow create: if isVerifiedOrPassword() && isValidId(parcelId) && isValidParcel(incoming())
         && !isFieldAgentOnly()
         && incoming().trackingCode == parcelId
         && incoming().createdByUid == request.auth.uid
@@ -593,35 +790,24 @@ service cloud.firestore {
           isAgencyManager() ||
           (incoming().status == 'enregistre' && incoming().paymentStatus == 'non_paye')
         );
-      allow update: if isVerified() && isValidId(parcelId) && isValidParcel(incoming())
+      allow update: if isVerifiedOrPassword() && isValidId(parcelId) && isValidParcel(incoming())
         && incoming().trackingCode == existing().trackingCode
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOperationalStaff()
-            && !(existing().status in ['livre', 'annule'])
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'currentAgencyId', 'currentAgencyName', 'assignedAgentUid', 'assignedAgentName',
-              'assignedVehicleId', 'assignedVehiclePlate', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
-              'paymentStatus', 'internalComments', 'disputeStatus', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isSuperAdmin() && isValidId(parcelId);
+        && canUpdateParcel();
+      allow delete: if (isSuperAdmin() || hasPerm('delete_parcel')) && isValidId(parcelId);
 
       match /events/{eventId} {
-        allow get: if isVerified() && isValidId(parcelId) && isValidId(eventId) && (
+        allow get: if isVerifiedOrPassword() && isValidId(parcelId) && isValidId(eventId) && (
           isOperationalStaff() ||
           get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
         );
-        allow list: if isVerified() && (
+        allow list: if isVerifiedOrPassword() && (
           isOperationalStaff() ||
           get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
         );
-        allow create: if isVerified() && isValidId(parcelId) && isValidId(eventId)
+        allow create: if isVerifiedOrPassword() && isValidId(parcelId) && isValidId(eventId)
           && isValidParcelEvent(incoming())
           && incoming().trackingCode == parcelId
           && incoming().createdAt == request.time
@@ -635,54 +821,56 @@ service cloud.firestore {
             )
           );
         allow update: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId) && isValidParcelEvent(incoming());
-        allow delete: if isSuperAdmin() && isValidId(parcelId) && isValidId(eventId);
+        allow delete: if (isSuperAdmin() || hasPerm('delete_parcel')) && isValidId(parcelId) && isValidId(eventId);
       }
 
       match /photos/{photoId} {
-        allow get: if isVerified() && isValidId(parcelId) && isValidId(photoId) && (
+        allow get: if isVerifiedOrPassword() && isValidId(parcelId) && isValidId(photoId) && (
           isOperationalStaff() ||
           get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
         );
-        allow list: if isVerified() && isValidId(parcelId) && (
+        allow list: if isVerifiedOrPassword() && isValidId(parcelId) && (
           isOperationalStaff() ||
           get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
         );
-        allow create: if isVerified() && isValidId(parcelId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow create: if isVerifiedOrPassword() && isValidId(parcelId) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/parcels/$(parcelId))
           && (
-            isAgencyManager() ||
+            isAgencyManager() || hasPerm('manage_parcels') ||
             getAfter(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
           );
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(parcelId) && isValidId(photoId);
+        allow delete: if (isAdmin() || hasPerm('manage_parcels') || hasPerm('delete_parcel')) && isValidId(parcelId) && isValidId(photoId);
       }
     }
 
     match /trackingPublic/{trackingCode} {
       allow get: if isValidId(trackingCode);
       allow list: if false;
-      allow create: if isVerified() && isValidId(trackingCode) && isValidTrackingPublic(incoming())
-        && !isFieldAgentOnly()
+      allow create: if isVerifiedOrPassword() && isValidId(trackingCode) && isValidTrackingPublic(incoming())
         && incoming().trackingCode == trackingCode
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
         && (
-          isAgencyManager() ||
-          getAfter(/databases/$(database)/documents/parcels/$(trackingCode)).data.createdByUid == request.auth.uid
+          isOperationalStaff() ||
+          (
+            !isFieldAgentOnly() &&
+            getAfter(/databases/$(database)/documents/parcels/$(trackingCode)).data.createdByUid == request.auth.uid
+          )
         );
-      allow update: if isVerified() && isValidId(trackingCode) && isValidTrackingPublic(incoming())
+      allow update: if isVerifiedOrPassword() && isValidId(trackingCode) && isValidTrackingPublic(incoming())
         && incoming().trackingCode == existing().trackingCode
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && isOperationalStaff();
-      allow delete: if isSuperAdmin() && isValidId(trackingCode);
+      allow delete: if (isSuperAdmin() || hasPerm('delete_parcel')) && isValidId(trackingCode);
 
       match /events/{eventId} {
         allow get: if isValidId(trackingCode) && isValidId(eventId);
         allow list: if isValidId(trackingCode);
-        allow create: if isVerified() && isValidId(trackingCode) && isValidId(eventId)
+        allow create: if isVerifiedOrPassword() && isValidId(trackingCode) && isValidId(eventId)
           && isValidTrackingPublicEvent(incoming())
           && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
@@ -694,32 +882,32 @@ service cloud.firestore {
             )
           );
         allow update: if isSuperAdmin() && isValidId(trackingCode) && isValidId(eventId) && isValidTrackingPublicEvent(incoming());
-        allow delete: if isSuperAdmin() && isValidId(trackingCode) && isValidId(eventId);
+        allow delete: if (isSuperAdmin() || hasPerm('delete_parcel')) && isValidId(trackingCode) && isValidId(eventId);
       }
     }
 
     match /disputes/{disputeId} {
-      allow get: if isVerified() && isValidId(disputeId) && (
-        isOperationalStaff() || existing().reporterUid == request.auth.uid
+      allow get: if isVerifiedOrPassword() && isValidId(disputeId) && (
+        isOperationalStaff() || hasPerm('manage_disputes') || existing().reporterUid == request.auth.uid
       );
-      allow list: if isVerified() && (
-        isOperationalStaff() || resource.data.reporterUid == request.auth.uid
+      allow list: if isVerifiedOrPassword() && (
+        isOperationalStaff() || hasPerm('manage_disputes') || resource.data.reporterUid == request.auth.uid
       );
-      allow create: if isVerified() && isValidId(disputeId) && isValidDispute(incoming())
+      allow create: if isVerifiedOrPassword() && isValidId(disputeId) && isValidDispute(incoming())
         && incoming().reporterUid == request.auth.uid
         && incoming().status == 'ouvert'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(disputeId) && isValidDispute(incoming())
+      allow update: if (isAdmin() || hasPerm('manage_disputes')) && isValidId(disputeId) && isValidDispute(incoming())
         && incoming().id == existing().id && incoming().reporterUid == existing().reporterUid
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidId(disputeId);
     }
 
     match /activityLogs/{logId} {
-      allow get: if isAdmin() && isValidId(logId);
-      allow list: if isAdmin();
-      allow create: if isVerified() && isValidId(logId) && isValidActivityLog(incoming())
+      allow get: if (isAdmin() || hasPerm('manage_agents')) && isValidId(logId);
+      allow list: if isAdmin() || hasPerm('manage_agents');
+      allow create: if isVerifiedOrPassword() && isValidId(logId) && isValidActivityLog(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isSuperAdmin() && isValidId(logId);
@@ -728,22 +916,22 @@ service cloud.firestore {
     match /checkpoints/{checkpointId} {
       allow get: if isValidId(checkpointId);
       allow list: if true;
-      allow create: if isAdmin() && isValidId(checkpointId) && isValidCheckpoint(incoming())
+      allow create: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(checkpointId) && isValidCheckpoint(incoming())
         && incoming().id == checkpointId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(checkpointId) && isValidCheckpoint(incoming())
+      allow update: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(checkpointId) && isValidCheckpoint(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(checkpointId);
+      allow delete: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(checkpointId);
     }
 
     // Stockage protégé (coffre-fort immuable) : enregistrement autorisé, suppression et modification interdites
     match /vaultArchive/{recordId} {
       allow get: if isSuperAdmin() && isValidId(recordId);
       allow list: if isSuperAdmin();
-      allow create: if isVerified() && isValidId(recordId) && isValidVaultArchiveRecord(incoming())
+      allow create: if isVerifiedOrPassword() && isValidId(recordId) && isValidVaultArchiveRecord(incoming())
         && incoming().id == recordId
         && incoming().recordedAt == request.time;
       allow update: if false;
@@ -752,7 +940,7 @@ service cloud.firestore {
       match /photos/{photoId} {
         allow get: if isSuperAdmin() && isValidId(recordId) && isValidId(photoId);
         allow list: if isSuperAdmin() && isValidId(recordId);
-        allow create: if isVerified() && isValidId(recordId) && isValidId(photoId) && isValidEntityPhoto(incoming())
+        allow create: if isVerifiedOrPassword() && isValidId(recordId) && isValidId(photoId) && isValidEntityPhoto(incoming())
           && incoming().id == photoId && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/vaultArchive/$(recordId));
         allow update: if false;
@@ -763,15 +951,15 @@ service cloud.firestore {
     match /catalogOptions/{optionId} {
       allow get: if isValidId(optionId);
       allow list: if true;
-      allow create: if isAdmin() && isValidId(optionId) && isValidCatalogOption(incoming())
+      allow create: if (isAdmin() || hasPerm('manage_agents') || hasPerm('manage_tariffs') || hasPerm('manage_vehicles')) && isValidId(optionId) && isValidCatalogOption(incoming())
         && incoming().id == optionId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(optionId) && isValidCatalogOption(incoming())
+      allow update: if (isAdmin() || hasPerm('manage_agents') || hasPerm('manage_tariffs') || hasPerm('manage_vehicles')) && isValidId(optionId) && isValidCatalogOption(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(optionId);
+      allow delete: if (isAdmin() || hasPerm('manage_agents') || hasPerm('manage_tariffs') || hasPerm('manage_vehicles')) && isValidId(optionId);
     }
   }
 }

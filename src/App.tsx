@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { AdaptiveChoiceField } from './components/AdaptiveChoiceField';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginModal } from './components/LoginModal';
 import { AdminDashboardView } from './views/AdminDashboardView';
 import { AgentMobileView } from './views/AgentMobileView';
 import { PublicTrackingView } from './views/PublicTrackingView';
@@ -13,7 +14,9 @@ import {
   ROLE_LABELS,
   UserRole,
   buildMergedOptionList,
+  hasPermission,
   isAdminRole,
+  isStaffRole,
   resolveOptionLabel,
 } from './types/logistics';
 
@@ -32,13 +35,14 @@ function MainShell() {
     profile,
     authReady,
     effectiveRole,
+    effectivePermissions,
     previewRole,
     setPreviewRole,
     previewAgencyId,
     setPreviewAgencyId,
     portalMode,
     navigatePortal,
-    signInWithGoogle,
+    openLoginModal,
     signInLoading,
     signOut,
     catalogOptions,
@@ -78,10 +82,19 @@ function MainShell() {
     isSuperOrAdmin && previewRole
       ? previewRole === 'client' || previewRole === 'recipient'
         ? 'public'
-        : isAdminRole(previewRole, catalogOptions)
+        : isAdminRole(previewRole, catalogOptions, effectivePermissions)
         ? 'admin'
         : 'agent'
       : portalMode;
+
+  const canAccessAgentPortal =
+    !firebaseUser ||
+    (isStaffRole(effectiveRole, effectivePermissions) &&
+      hasPermission(effectiveRole, 'agent_scan', catalogOptions, effectivePermissions));
+  const canAccessAdminPortal =
+    !firebaseUser ||
+    (isAdminRole(effectiveRole, catalogOptions, effectivePermissions) &&
+      hasPermission(effectiveRole, 'view_admin_dashboard', catalogOptions, effectivePermissions));
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -143,40 +156,44 @@ function MainShell() {
             ) : (
               <button
                 type="button"
-                onClick={() => void signInWithGoogle()}
+                onClick={openLoginModal}
                 disabled={signInLoading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>{signInLoading ? 'Ouverture...' : 'Connexion'}</span>
+                <span>{signInLoading ? 'Connexion...' : 'Connexion'}</span>
               </button>
             )}
           </div>
         </div>
       </header>
 
-      {/* Temporary quick links from client view to Agent and Admin spaces */}
-      {portalMode === 'public' && (
+      {/* Portal links filtered by authenticated user's assigned responsibilities */}
+      {portalMode === 'public' && (canAccessAgentPortal || canAccessAdminPortal) && (
         <div className="bg-slate-100/80 border-b border-slate-200 no-print">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-600 font-medium">Accès rapide (temporaire) :</span>
+            <span className="text-slate-600 font-medium">Accès rapides :</span>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => navigatePortal('/agent-rn5')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                Espace Agent
-              </button>
-              <button
-                type="button"
-                onClick={() => navigatePortal('/admin-rn5')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Espace Admin
-              </button>
+              {canAccessAgentPortal && (
+                <button
+                  type="button"
+                  onClick={() => navigatePortal('/agent-rn5')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  Espace Agent
+                </button>
+              )}
+              {canAccessAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => navigatePortal('/admin-rn5')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Espace Admin
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -276,6 +293,8 @@ function MainShell() {
           <span>Suivi colis par points de contrôle</span>
         </div>
       </footer>
+
+      <LoginModal />
     </div>
   );
 }

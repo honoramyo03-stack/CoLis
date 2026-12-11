@@ -16,7 +16,12 @@ export async function compressImageFile(file: File, maxWidth = 720, quality = 0.
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        let q = quality;
+        let dataUrl = canvas.toDataURL('image/jpeg', q);
+        while (dataUrl.length > 280000 && q > 0.35) {
+          q -= 0.1;
+          dataUrl = canvas.toDataURL('image/jpeg', q);
+        }
         resolve(dataUrl);
       };
       img.onerror = () => reject(new Error('Lecture image impossible'));

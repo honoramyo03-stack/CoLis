@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
@@ -13,9 +14,11 @@ import {
   ensureDefaultPortalAccess,
   fetchCatalogOptions,
   fetchPortalAccess,
+  fetchStaffInviteForEmail,
   recordToVault,
+  resolveLoginEmailFromIdentifier,
 } from '../services/logisticsService';
-import { CatalogOption, UserProfile, UserRole } from '../types/logistics';
+import { CatalogOption, Permission, UserProfile, UserRole } from '../types/logistics';
 
 const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'honoramyo01@gmail.com';
 
@@ -41,6 +44,7 @@ interface AuthContextValue {
   profile: UserProfile | null;
   authReady: boolean;
   effectiveRole: UserRole;
+  effectivePermissions: Permission[] | undefined;
   effectiveAgencyId: string;
   previewRole: UserRole | null;
   setPreviewRole: (role: UserRole | null) => void;
@@ -49,6 +53,7 @@ interface AuthContextValue {
   portalMode: PortalMode;
   navigatePortal: (path: '/' | '/agent-rn5' | '/admin-rn5') => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithCredentials: (identifier: string, password: string) => Promise<boolean>;
   signInLoading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -56,6 +61,9 @@ interface AuthContextValue {
   refreshCatalogOptions: () => Promise<void>;
   authError: string | null;
   clearAuthError: () => void;
+  loginModalOpen: boolean;
+  openLoginModal: () => void;
+  closeLoginModal: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -93,7 +101,18 @@ function getReadableAuthError(err: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Une fenêtre de connexion est déjà en cours d’ouverture.';
     case 'auth/operation-not-allowed':
-      return 'La connexion Google n’est pas activée dans Firebase Authentication.';
+    case 'auth/admin-restricted-operation':
+      return 'La connexion par e-mail et mot de passe n’est pas encore activée dans Firebase Console → Authentication → Sign-in method. Activez-la ou connectez-vous via Gmail.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Identifiant (e-mail / nom) ou mot de passe incorrect.';
+    case 'auth/invalid-email':
+      return 'Adresse e-mail invalide. Vérifiez la saisie ou saisissez le nom exact de l’agent.';
+    case 'auth/user-disabled':
+      return 'Ce compte a été désactivé.';
+    case 'auth/too-many-requests':
+      return 'Trop de tentatives échouées. Patientez quelques instants avant de réessayer.';
     case 'auth/operation-not-supported-in-this-environment':
       return 'Ce navigateur ne supporte pas la fenêtre de connexion. Ouvrez le lien directement dans Chrome ou Safari.';
     case 'auth/network-request-failed':
@@ -101,7 +120,7 @@ function getReadableAuthError(err: unknown): string {
     default:
       return err instanceof Error && err.message
         ? `Erreur de connexion : ${err.message}`
-        : 'Impossible d’ouvrir la fenêtre de connexion Google.';
+        : 'Impossible de finaliser la connexion.';
   }
 }
 
@@ -114,6 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [previewAgencyId, setPreviewAgencyId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [catalogOptions, setCatalogOptions] = useState<CatalogOption[]>([]);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [{ mode: portalMode, portalKey }, setPortalState] = useState(() => detectPortalFromLocation());
 
   const refreshCatalogOptions = async () => {
@@ -135,32 +155,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     let resolvedPortalRole: 'agent' | 'admin' | null = null;
-    if (activePortalKey && !isBootstrapSuper) {
+    if (activePortalKey && !isBootstrapSuper && user.emailVerified) {
       const portalCfg = await fetchPortalAccess(activePortalKey);
       if (portalCfg && portalCfg.enabled) {
         resolvedPortalRole = portalCfg.role;
       }
     }
 
+    const staffInvite =
+      !isBootstrapSuper && user.emailVerified && user.email
+        ? await fetchStaffInviteForEmail(user.email)
+        : null;
+
     try {
       const snap = await getDoc(userRef);
       const device = detectDeviceLabel();
       if (!snap.exists()) {
+        if (staffInvite && staffInvite.status !== 'active') {
+          setAuthError('Votre compte agent a été désactivé ou bloqué par l’administration.');
+          await firebaseSignOut(auth);
+          return;
+        }
+
         const assignedRole: UserRole = isBootstrapSuper
           ? 'super_admin'
+          : staffInvite
+          ? staffInvite.role
           : resolvedPortalRole || 'client';
 
         const newProfile: UserProfile = {
           uid: user.uid,
-          email: user.email || 'utilisateur@tanacolis.mg',
-          displayName: user.displayName || user.email?.split('@')[0] || 'Utilisateur',
-          phone: user.phoneNumber || '',
+          email: (user.email || staffInvite?.email || 'utilisateur@tanacolis.mg').toLowerCase(),
+          displayName: staffInvite?.displayName || user.displayName || user.email?.split('@')[0] || 'Utilisateur',
+          phone: staffInvite?.phone || user.phoneNumber || '',
           role: assignedRole,
-          agencyId: '',
-          agencyName: '',
+          ...(Array.isArray(staffInvite?.permissions) ? { permissions: staffInvite.permissions } : {}),
+          agencyId: staffInvite?.agencyId || '',
+          agencyName: staffInvite?.agencyName || '',
           status: 'active',
-          pinCode: isBootstrapSuper ? '1234' : '',
-          ...(resolvedPortalRole && activePortalKey ? { portalKey: activePortalKey } : {}),
+          pinCode: isBootstrapSuper ? '1234' : staffInvite?.pinCode || '',
+          ...(staffInvite?.badgeNumber ? { badgeNumber: staffInvite.badgeNumber } : {}),
+          ...(staffInvite?.jobTitle ? { jobTitle: staffInvite.jobTitle } : {}),
+          ...(staffInvite?.address ? { address: staffInvite.address } : {}),
+          ...(staffInvite?.notes ? { notes: staffInvite.notes } : {}),
+          ...(staffInvite ? { portalKey: staffInvite.id } : resolvedPortalRole && activePortalKey ? { portalKey: activePortalKey } : {}),
           lastDevice: device,
           lastLoginAt: serverTimestamp(),
           createdAt: serverTimestamp(),
@@ -175,6 +213,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       } else {
         const existing = snap.data() as UserProfile;
+
+        if (!isBootstrapSuper && (existing.status !== 'active' || (staffInvite && staffInvite.status !== 'active'))) {
+          setAuthError('Votre compte est désactivé ou bloqué par l’administration. Contactez votre responsable.');
+          await firebaseSignOut(auth);
+          return;
+        }
+
         if (isBootstrapSuper && existing.role !== 'super_admin') {
           await updateDoc(userRef, {
             role: 'super_admin',
@@ -185,6 +230,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
           setProfile({ ...existing, role: 'super_admin', lastDevice: device });
+        } else if (existing.role === 'client' && staffInvite && staffInvite.status === 'active') {
+          const inviteUpdates: Record<string, unknown> = {
+            role: staffInvite.role,
+            portalKey: staffInvite.id,
+            agencyId: staffInvite.agencyId || '',
+            agencyName: staffInvite.agencyName || '',
+            pinCode: staffInvite.pinCode || existing.pinCode || '',
+            badgeNumber: staffInvite.badgeNumber || existing.badgeNumber || '',
+            jobTitle: staffInvite.jobTitle || existing.jobTitle || '',
+            lastDevice: device,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (Array.isArray(staffInvite.permissions)) {
+            inviteUpdates.permissions = staffInvite.permissions;
+          }
+          await updateDoc(userRef, inviteUpdates);
+          setProfile({
+            ...existing,
+            role: staffInvite.role,
+            permissions: staffInvite.permissions,
+            agencyId: staffInvite.agencyId || '',
+            agencyName: staffInvite.agencyName || '',
+            pinCode: staffInvite.pinCode || existing.pinCode || '',
+            badgeNumber: staffInvite.badgeNumber || existing.badgeNumber || '',
+            jobTitle: staffInvite.jobTitle || existing.jobTitle || '',
+            lastDevice: device,
+          });
+          void recordToVault('user', user.uid, 'update', { uid: user.uid, ...inviteUpdates }, {
+            actorUid: user.uid,
+            actorName: existing.displayName,
+            summary: `${existing.displayName} -> ${staffInvite.role}`,
+          });
         } else if (existing.role === 'client' && resolvedPortalRole && activePortalKey) {
           await updateDoc(userRef, {
             role: resolvedPortalRole,
@@ -274,6 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSignInLoading(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
+      setLoginModalOpen(false);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -297,6 +376,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const signInWithCredentials = async (identifier: string, password: string): Promise<boolean> => {
+    if (signInLoading) return false;
+    setAuthError(null);
+    setSignInLoading(true);
+    try {
+      const resolved = await resolveLoginEmailFromIdentifier(identifier);
+      if (!resolved) {
+        setAuthError('Aucun compte agent trouvé pour ce nom ou cette adresse e-mail.');
+        return false;
+      }
+      if (resolved.blockedOrInactive) {
+        setAuthError('Ce compte agent est désactivé ou bloqué par l’administration.');
+        return false;
+      }
+      await signInWithEmailAndPassword(auth, resolved.email, password);
+      setLoginModalOpen(false);
+      return true;
+    } catch (err) {
+      setAuthError(getReadableAuthError(err));
+      return false;
+    } finally {
+      setSignInLoading(false);
+    }
+  };
+
   const signOut = async () => {
     setPreviewRole(null);
     setPreviewAgencyId(null);
@@ -311,6 +415,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const baseRole: UserRole = profile?.role || (firebaseUser ? 'client' : 'recipient');
   const canPreview = baseRole === 'super_admin' || baseRole === 'admin';
   const effectiveRole: UserRole = canPreview && previewRole ? previewRole : baseRole;
+  const effectivePermissions: Permission[] | undefined =
+    canPreview && previewRole ? undefined : profile?.permissions;
   const effectiveAgencyId =
     (canPreview && previewAgencyId) || profile?.agencyId || '';
 
@@ -321,6 +427,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         authReady,
         effectiveRole,
+        effectivePermissions,
         effectiveAgencyId,
         previewRole,
         setPreviewRole,
@@ -329,6 +436,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         portalMode,
         navigatePortal,
         signInWithGoogle,
+        signInWithCredentials,
         signInLoading,
         signOut,
         refreshProfile,
@@ -336,6 +444,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshCatalogOptions,
         authError,
         clearAuthError: () => setAuthError(null),
+        loginModalOpen,
+        openLoginModal: () => {
+          setAuthError(null);
+          setLoginModalOpen(true);
+        },
+        closeLoginModal: () => setLoginModalOpen(false),
       }}
     >
       {children}

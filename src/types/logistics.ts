@@ -136,13 +136,34 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
   recipient: ['file_dispute'],
 };
 
+export function getRoleDefaultPermissions(
+  role: UserRole | undefined,
+  customRoles?: CatalogOption[]
+): Permission[] {
+  if (!role) return [];
+  const custom = customRoles?.find((r) => r.category === 'user_role' && r.code === role);
+  if (custom) {
+    if (Array.isArray(custom.permissions)) {
+      return [...custom.permissions];
+    }
+    if (custom.baseTemplate && ROLE_PERMISSIONS[custom.baseTemplate]) {
+      return [...ROLE_PERMISSIONS[custom.baseTemplate]];
+    }
+  }
+  return [...(ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.agent)];
+}
+
 export function hasPermission(
   role: UserRole | undefined,
   perm: Permission,
-  customRoles?: CatalogOption[]
+  customRoles?: CatalogOption[],
+  userPermissions?: Permission[]
 ): boolean {
   if (!role) return false;
   if (role === 'super_admin') return true;
+  if (Array.isArray(userPermissions)) {
+    return userPermissions.includes(perm);
+  }
   const custom = customRoles?.find((r) => r.category === 'user_role' && r.code === role);
   if (custom) {
     if (Array.isArray(custom.permissions)) {
@@ -158,14 +179,25 @@ export function hasPermission(
   return ROLE_PERMISSIONS.agent.includes(perm);
 }
 
-export function isStaffRole(role: UserRole | undefined): boolean {
+export function isStaffRole(role: UserRole | undefined, userPermissions?: Permission[]): boolean {
   if (!role) return false;
-  return role !== 'client' && role !== 'recipient';
+  if (role !== 'client' && role !== 'recipient') return true;
+  if (Array.isArray(userPermissions)) {
+    return userPermissions.some((p) => p !== 'file_dispute');
+  }
+  return false;
 }
 
-export function isAdminRole(role: UserRole | undefined, customRoles?: CatalogOption[]): boolean {
+export function isAdminRole(
+  role: UserRole | undefined,
+  customRoles?: CatalogOption[],
+  userPermissions?: Permission[]
+): boolean {
   if (!role) return false;
   if (role === 'super_admin') return true;
+  if (Array.isArray(userPermissions)) {
+    return userPermissions.includes('view_admin_dashboard');
+  }
   const custom = customRoles?.find((r) => r.category === 'user_role' && r.code === role);
   if (custom) {
     if (Array.isArray(custom.permissions)) {
@@ -239,6 +271,7 @@ export interface UserProfile {
   displayName: string;
   phone?: string;
   role: UserRole;
+  permissions?: Permission[];
   agencyId?: string;
   agencyName?: string;
   status: 'active' | 'blocked' | 'inactive';
@@ -252,6 +285,32 @@ export interface UserProfile {
   lastDevice?: string;
   lastLoginAt?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StaffInvite {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  permissions?: Permission[];
+  agencyId?: string;
+  agencyName?: string;
+  status: 'active' | 'blocked' | 'inactive';
+  pinCode?: string;
+  badgeNumber?: string;
+  jobTitle?: string;
+  phone?: string;
+  address?: string;
+  notes?: string;
+  legacyUid?: string;
+  updatedAt?: unknown;
+}
+
+export interface StaffAlias {
+  id: string;
+  loginEmail: string;
+  status: 'active' | 'blocked' | 'inactive';
   updatedAt?: unknown;
 }
 

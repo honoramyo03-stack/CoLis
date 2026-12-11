@@ -1,4 +1,8 @@
 import {
+  createUserWithEmailAndPassword,
+  signOut as firebaseSignOut,
+} from 'firebase/auth';
+import {
   collection,
   deleteDoc,
   doc,
@@ -14,7 +18,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, getProvisioningAuth, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ActivityLog,
   Agency,
@@ -34,6 +38,8 @@ import {
   PhotoEntityCollection,
   PortalAccess,
   ScanMethod,
+  StaffAlias,
+  StaffInvite,
   Tariff,
   TrackingPublic,
   TrackingPublicEvent,
@@ -43,6 +49,7 @@ import {
   VaultArchiveRecord,
   VaultEntityType,
   Vehicle,
+  getRoleDefaultPermissions,
   isStaffRole,
   toInitials,
 } from '../types/logistics';
@@ -506,7 +513,170 @@ export async function deleteCustomer(customerId: string): Promise<void> {
   }
 }
 
-// --- Users / Agents ---
+// --- Users / Agents & Access Provisioning ---
+async function sha256Hex(raw: string): Promise<string> {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
+    const encoded = new TextEncoder().encode(raw);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i += 1) {
+    h1 ^= raw.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return Math.abs(h1).toString(16).padStart(8, '0');
+}
+
+export function normalizeLoginName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function computeEmailInviteId(email: string): Promise<string> {
+  const hex = await sha256Hex(email.trim().toLowerCase());
+  return `inv_${hex}`;
+}
+
+export async function computeNameAliasId(displayName: string): Promise<string> {
+  const hex = await sha256Hex(normalizeLoginName(displayName));
+  return `als_${hex}`;
+}
+
+export async function fetchStaffInviteForEmail(email: string): Promise<StaffInvite | null> {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const id = await computeEmailInviteId(clean);
+    const snap = await getDoc(doc(db, 'staffInvites', id));
+    return snap.exists() ? (snap.data() as StaffInvite) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveLoginEmailFromIdentifier(
+  identifier: string
+): Promise<{ email: string; blockedOrInactive?: boolean } | null> {
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('@')) {
+    return { email: trimmed.toLowerCase() };
+  }
+  try {
+    const aliasId = await computeNameAliasId(trimmed);
+    const snap = await getDoc(doc(db, 'staffAliases', aliasId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as StaffAlias;
+    return {
+      email: data.loginEmail,
+      blockedOrInactive: data.status !== 'active',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function syncStaffInviteAndAlias(profileData: {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  permissions?: Permission[];
+  agencyId?: string;
+  agencyName?: string;
+  status: UserProfile['status'];
+  pinCode?: string;
+  badgeNumber?: string;
+  jobTitle?: string;
+  phone?: string;
+  address?: string;
+  notes?: string;
+}): Promise<void> {
+  const emailLower = profileData.email.trim().toLowerCase();
+  if (!emailLower) return;
+
+  const invId = await computeEmailInviteId(emailLower);
+  const inviteDoc: Record<string, unknown> = {
+    id: invId,
+    email: emailLower,
+    displayName: profileData.displayName.trim(),
+    role: profileData.role,
+    agencyId: profileData.agencyId || '',
+    agencyName: profileData.agencyName || '',
+    status: profileData.status,
+    pinCode: profileData.pinCode || '',
+    badgeNumber: profileData.badgeNumber || '',
+    jobTitle: profileData.jobTitle || '',
+    phone: profileData.phone || '',
+    address: profileData.address || '',
+    notes: profileData.notes || '',
+    legacyUid: profileData.uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (Array.isArray(profileData.permissions)) {
+    inviteDoc.permissions = profileData.permissions;
+  }
+  await setDoc(doc(db, 'staffInvites', invId), inviteDoc);
+
+  const normName = normalizeLoginName(profileData.displayName);
+  if (normName.length >= 2) {
+    const aliasId = await computeNameAliasId(profileData.displayName);
+    await setDoc(doc(db, 'staffAliases', aliasId), {
+      id: aliasId,
+      loginEmail: emailLower,
+      status: profileData.status,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export type ProvisionAuthOutcome =
+  | { uid: string; status: 'created' }
+  | { uid: null; status: 'skipped' | 'email_provider_disabled' | 'email_already_in_use' | 'weak_password' | 'error'; message?: string };
+
+async function provisionStaffEmailAuthAccount(
+  email: string,
+  password: string
+): Promise<ProvisionAuthOutcome> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || password.length < 6) {
+    return { uid: null, status: 'skipped' };
+  }
+  const secondaryAuth = getProvisioningAuth();
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    return { uid: cred.user.uid, status: 'created' };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code)
+        : '';
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      return { uid: null, status: 'email_provider_disabled' };
+    }
+    if (code === 'auth/email-already-in-use') {
+      return { uid: null, status: 'email_already_in_use' };
+    }
+    if (code === 'auth/weak-password') {
+      return { uid: null, status: 'weak_password' };
+    }
+    return {
+      uid: null,
+      status: 'error',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await firebaseSignOut(secondaryAuth).catch(() => {});
+  }
+}
+
 export async function fetchUsers(): Promise<UserProfile[]> {
   try {
     const q = query(collection(db, 'users'), limit(100));
@@ -518,16 +688,33 @@ export async function fetchUsers(): Promise<UserProfile[]> {
 }
 
 export async function createUserProfileAdmin(
-  input: Omit<UserProfile, 'uid' | 'createdAt' | 'updatedAt'>
-): Promise<string> {
-  const uid = makeId('USR');
+  input: Omit<UserProfile, 'uid' | 'createdAt' | 'updatedAt'>,
+  options?: { password?: string }
+): Promise<{ uid: string; authStatus: ProvisionAuthOutcome['status'] }> {
+  let uid = makeId('USR');
+  let authStatus: ProvisionAuthOutcome['status'] = 'skipped';
+
+  const trimmedPassword = options?.password?.trim() || '';
+  if (trimmedPassword.length >= 6) {
+    const outcome = await provisionStaffEmailAuthAccount(input.email, trimmedPassword);
+    authStatus = outcome.status;
+    if (outcome.uid) {
+      uid = outcome.uid;
+    }
+  }
+
   try {
-    const payload = {
+    const resolvedPermissions = Array.isArray(input.permissions)
+      ? input.permissions
+      : getRoleDefaultPermissions(input.role);
+
+    const payload: Record<string, unknown> = {
       uid,
-      email: input.email.trim(),
+      email: input.email.trim().toLowerCase(),
       displayName: input.displayName.trim(),
       phone: input.phone?.trim() || '',
       role: input.role,
+      permissions: resolvedPermissions,
       agencyId: input.agencyId || '',
       agencyName: input.agencyName || '',
       status: input.status || 'active',
@@ -543,10 +730,26 @@ export async function createUserProfileAdmin(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await syncStaffInviteAndAlias({
+      uid,
+      email: String(payload.email),
+      displayName: String(payload.displayName),
+      role: input.role,
+      permissions: resolvedPermissions,
+      agencyId: input.agencyId || '',
+      agencyName: input.agencyName || '',
+      status: input.status || 'active',
+      pinCode: String(payload.pinCode || ''),
+      badgeNumber: String(payload.badgeNumber || ''),
+      jobTitle: String(payload.jobTitle || ''),
+      phone: String(payload.phone || ''),
+      address: String(payload.address || ''),
+      notes: String(payload.notes || ''),
+    });
     await recordToVault('user', uid, 'create', payload, {
       summary: `${payload.displayName} (${payload.role})`,
     });
-    return uid;
+    return { uid, authStatus };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
   }
@@ -558,6 +761,7 @@ export async function updateUserProfileAdmin(
     Pick<
       UserProfile,
       | 'role'
+      | 'permissions'
       | 'agencyId'
       | 'agencyName'
       | 'status'
@@ -570,20 +774,86 @@ export async function updateUserProfileAdmin(
       | 'address'
       | 'notes'
     >
-  >
-): Promise<void> {
+  >,
+  options?: { password?: string }
+): Promise<{ uid: string; authStatus: ProvisionAuthOutcome['status'] }> {
   try {
     const userRef = doc(db, 'users', uid);
     const existingSnap = await getDoc(userRef);
     const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
-    await updateDoc(userRef, {
-      ...updates,
-      updatedAt: serverTimestamp(),
+
+    const normalizedUpdates: Record<string, unknown> = { ...updates };
+    if (typeof updates.email === 'string') {
+      normalizedUpdates.email = updates.email.trim().toLowerCase();
+    }
+
+    let finalUid = uid;
+    let authStatus: ProvisionAuthOutcome['status'] = 'skipped';
+    const trimmedPassword = options?.password?.trim() || '';
+    const targetEmail = String(normalizedUpdates.email || existingData.email || '');
+
+    if (trimmedPassword.length >= 6 && uid.startsWith('USR-') && targetEmail) {
+      const outcome = await provisionStaffEmailAuthAccount(targetEmail, trimmedPassword);
+      authStatus = outcome.status;
+      if (outcome.uid) {
+        finalUid = outcome.uid;
+        const migratedPayload: Record<string, unknown> = {
+          ...existingData,
+          ...normalizedUpdates,
+          uid: finalUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        delete migratedPayload.lastLoginAt;
+        await setDoc(doc(db, 'users', finalUid), migratedPayload);
+        await deleteDoc(userRef).catch(() => {});
+      }
+    }
+
+    if (finalUid === uid) {
+      await updateDoc(userRef, {
+        ...normalizedUpdates,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const merged = { ...existingData, ...normalizedUpdates, uid: finalUid } as UserProfile;
+    if (merged.email && merged.displayName) {
+      await syncStaffInviteAndAlias({
+        uid: finalUid,
+        email: merged.email,
+        displayName: merged.displayName,
+        role: merged.role,
+        permissions: merged.permissions,
+        agencyId: merged.agencyId,
+        agencyName: merged.agencyName,
+        status: merged.status || 'active',
+        pinCode: merged.pinCode,
+        badgeNumber: merged.badgeNumber,
+        jobTitle: merged.jobTitle,
+        phone: merged.phone,
+        address: merged.address,
+        notes: merged.notes,
+      });
+    }
+
+    const oldEmail = typeof existingData.email === 'string' ? existingData.email.trim().toLowerCase() : '';
+    const newEmail = typeof merged.email === 'string' ? merged.email.trim().toLowerCase() : '';
+    if (oldEmail && newEmail && oldEmail !== newEmail) {
+      const oldInvId = await computeEmailInviteId(oldEmail);
+      await deleteDoc(doc(db, 'staffInvites', oldInvId)).catch(() => {});
+    }
+    const oldName = typeof existingData.displayName === 'string' ? existingData.displayName : '';
+    if (oldName && merged.displayName && normalizeLoginName(oldName) !== normalizeLoginName(merged.displayName)) {
+      const oldAlsId = await computeNameAliasId(oldName);
+      await deleteDoc(doc(db, 'staffAliases', oldAlsId)).catch(() => {});
+    }
+
+    const fullSnapshot = { ...existingData, uid: finalUid, ...normalizedUpdates };
+    await recordToVault('user', finalUid, 'update', fullSnapshot, {
+      summary: String(updates.displayName || existingData.displayName || `Membre ${finalUid}`),
     });
-    const fullSnapshot = { ...existingData, uid, ...updates };
-    await recordToVault('user', uid, 'update', fullSnapshot, {
-      summary: String(updates.displayName || existingData.displayName || `Membre ${uid}`),
-    });
+    return { uid: finalUid, authStatus };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
@@ -591,17 +861,32 @@ export async function updateUserProfileAdmin(
 
 export async function deleteUserProfileAdmin(uid: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'users', uid));
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    const data = snap.exists() ? (snap.data() as UserProfile) : null;
+    await deleteDoc(userRef);
+    if (data?.email) {
+      const invId = await computeEmailInviteId(data.email);
+      await deleteDoc(doc(db, 'staffInvites', invId)).catch(() => {});
+    }
+    if (data?.displayName) {
+      const alsId = await computeNameAliasId(data.displayName);
+      await deleteDoc(doc(db, 'staffAliases', alsId)).catch(() => {});
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
   }
 }
 
 // --- Parcels ---
-export async function fetchParcels(role: UserRole, uid: string): Promise<Parcel[]> {
+export async function fetchParcels(
+  role: UserRole,
+  uid: string,
+  userPermissions?: Permission[]
+): Promise<Parcel[]> {
   try {
     const parcelsRef = collection(db, 'parcels');
-    const q = isStaffRole(role)
+    const q = isStaffRole(role, userPermissions)
       ? query(parcelsRef, orderBy('createdAt', 'desc'), limit(100))
       : query(parcelsRef, where('createdByUid', '==', uid), limit(50));
     const snap = await getDocs(q);
@@ -664,7 +949,7 @@ export interface CreateParcelInput {
 
 export async function createParcel(
   input: CreateParcelInput,
-  actor: { uid: string; displayName: string; role: UserRole; deviceInfo?: string }
+  actor: { uid: string; displayName: string; role: UserRole; permissions?: Permission[]; deviceInfo?: string }
 ): Promise<Parcel> {
   const trackingCode = await allocateDailyTrackingCode();
   const receiptNumber = `REC-${trackingCode}`;
@@ -696,7 +981,7 @@ export async function createParcel(
     transportMode: input.transportMode,
     priceMGA: Math.max(0, Math.round(input.priceMGA)),
     paymentMethod: input.paymentMethod,
-    paymentStatus: isStaffRole(actor.role) ? input.paymentStatus : 'non_paye',
+    paymentStatus: isStaffRole(actor.role, actor.permissions) ? input.paymentStatus : 'non_paye',
     receiptNumber,
     status,
     assignedAgentUid: actor.uid,
@@ -940,18 +1225,28 @@ export async function updateParcelCheckpoint(
   const eventId = makeId('EVT');
   const logId = makeId('LOG');
 
+  const safeActorName = (actor.displayName || 'Agent').trim().slice(0, 120) || 'Agent';
+  const safeActorRole = (actor.role || 'agent').trim().slice(0, 64) || 'agent';
+  const safeAgencyName = (agency.name || 'Agence').trim().slice(0, 120) || 'Agence';
+  const safeAgencyCity = (agency.city || 'Madagascar').trim().slice(0, 80) || 'Madagascar';
+  const safeAgencyId = (agency.id || '').trim().slice(0, 64);
+  const safeDevice = (actor.deviceInfo || 'Mobile Agent').trim().slice(0, 160) || 'Mobile Agent';
+  const safeNote = (options.note || statusMeta.label).trim().slice(0, 500) || statusMeta.label;
+  const safePublicNote = (options.note || `${statusMeta.label} (${safeAgencyCity})`).trim().slice(0, 300);
+  const safeJustification = (options.justification || '').trim().slice(0, 500);
+
   const parcelUpdates: Record<string, unknown> = {
     status: newStatus,
-    currentAgencyId: agency.id,
-    currentAgencyName: agency.name,
+    currentAgencyId: safeAgencyId,
+    currentAgencyName: safeAgencyName,
     assignedAgentUid: actor.uid,
-    assignedAgentName: actor.displayName,
+    assignedAgentName: safeActorName,
     updatedAt: serverTimestamp(),
   };
 
   if (options.vehicleId !== undefined) {
-    parcelUpdates.assignedVehicleId = options.vehicleId;
-    parcelUpdates.assignedVehiclePlate = options.vehiclePlate || '';
+    parcelUpdates.assignedVehicleId = String(options.vehicleId || '').slice(0, 64);
+    parcelUpdates.assignedVehiclePlate = String(options.vehiclePlate || '').slice(0, 32);
   }
   if (options.deliveryPhotoDataUrl) {
     parcelUpdates.deliveryPhotoDataUrl = options.deliveryPhotoDataUrl;
@@ -965,8 +1260,8 @@ export async function updateParcelCheckpoint(
 
   const publicUpdates: Record<string, unknown> = {
     status: newStatus,
-    statusLabel: statusMeta.label,
-    currentCheckpoint: agency.name,
+    statusLabel: statusMeta.label.slice(0, 120),
+    currentCheckpoint: safeAgencyName,
     corridorProgress: statusMeta.progress,
     hasDeliveryProof: Boolean(options.deliveryPhotoDataUrl || parcel.deliveryPhotoDataUrl),
     updatedAt: serverTimestamp(),
@@ -978,69 +1273,99 @@ export async function updateParcelCheckpoint(
   const eventDoc: ParcelEvent = {
     id: eventId,
     trackingCode: parcel.trackingCode,
-    previousStatus: parcel.status,
+    previousStatus: (parcel.status || '').slice(0, 40),
     newStatus,
-    statusLabel: statusMeta.label,
-    agencyId: agency.id,
-    agencyName: agency.name,
-    checkpointName: agency.name,
+    statusLabel: statusMeta.label.slice(0, 120),
+    agencyId: safeAgencyId,
+    agencyName: safeAgencyName,
+    checkpointName: safeAgencyName,
     actorUid: actor.uid,
-    actorName: actor.displayName,
-    actorRole: actor.role,
-    vehicleId: options.vehicleId || parcel.assignedVehicleId || '',
-    vehiclePlate: options.vehiclePlate || parcel.assignedVehiclePlate || '',
+    actorName: safeActorName,
+    actorRole: safeActorRole,
+    vehicleId: String(options.vehicleId || parcel.assignedVehicleId || '').slice(0, 64),
+    vehiclePlate: String(options.vehiclePlate || parcel.assignedVehiclePlate || '').slice(0, 32),
     scanMethod: options.scanMethod,
-    justification: options.justification || '',
-    note: options.note || statusMeta.label,
-    deviceInfo: actor.deviceInfo || 'Mobile Agent',
+    justification: safeJustification,
+    note: safeNote,
+    deviceInfo: safeDevice,
     createdAt: serverTimestamp(),
   };
 
   const publicEventDoc: TrackingPublicEvent = {
     id: eventId,
     status: newStatus,
-    statusLabel: statusMeta.label,
-    checkpointName: agency.name,
-    note: options.note || `${statusMeta.label} (${agency.city})`,
+    statusLabel: statusMeta.label.slice(0, 120),
+    checkpointName: safeAgencyName,
+    note: safePublicNote,
     createdAt: serverTimestamp(),
   };
 
   const logDoc: ActivityLog = {
     id: logId,
     actorUid: actor.uid,
-    actorName: actor.displayName,
-    actorRole: actor.role,
-    action: `Scan ${options.scanMethod.toUpperCase()} -> ${statusMeta.shortLabel}`,
-    targetCode: parcel.trackingCode,
-    agencyId: agency.id,
-    deviceInfo: actor.deviceInfo || 'Mobile Agent',
+    actorName: safeActorName,
+    actorRole: safeActorRole,
+    action: `Scan ${options.scanMethod.toUpperCase()} -> ${statusMeta.shortLabel}`.slice(0, 120),
+    targetCode: parcel.trackingCode.slice(0, 64),
+    agencyId: safeAgencyId,
+    deviceInfo: safeDevice,
     createdAt: serverTimestamp(),
   };
 
   try {
+    const publicRef = doc(db, 'trackingPublic', parcel.trackingCode);
+    const publicSnap = await getDoc(publicRef);
+
     const batch = writeBatch(db);
     batch.update(doc(db, 'parcels', parcel.trackingCode), parcelUpdates);
     batch.set(doc(db, 'parcels', parcel.trackingCode, 'events', eventId), eventDoc);
-    batch.update(doc(db, 'trackingPublic', parcel.trackingCode), publicUpdates);
+
+    if (publicSnap.exists()) {
+      batch.update(publicRef, publicUpdates);
+    } else {
+      const originCity = (parcel.originAgencyName || safeAgencyCity).replace(/^Agence\s+/i, '').split('—')[0].trim().slice(0, 80) || safeAgencyCity;
+      const destinationCity = (parcel.destinationAgencyName || safeAgencyCity).replace(/^Agence\s+/i, '').split('—')[0].trim().slice(0, 80) || safeAgencyCity;
+      const repairedPublicDoc: TrackingPublic = {
+        trackingCode: parcel.trackingCode,
+        status: newStatus,
+        statusLabel: statusMeta.label.slice(0, 120),
+        originCity,
+        destinationCity,
+        currentCheckpoint: safeAgencyName,
+        corridorProgress: statusMeta.progress,
+        parcelCount: Math.max(1, Math.round(Number(parcel.parcelCount) || 1)),
+        weightKg: Math.max(0.1, Number(parcel.weightKg) || 1),
+        transportMode: parcel.transportMode || 'standard',
+        fragile: Boolean(parcel.fragile),
+        recipientInitials: toInitials(parcel.recipientName || 'Client'),
+        paymentStatus: options.paymentStatus || parcel.paymentStatus || 'non_paye',
+        hasDeliveryProof: Boolean(options.deliveryPhotoDataUrl || parcel.deliveryPhotoDataUrl),
+        estimatedArrivalText:
+          parcel.transportMode === 'express' ? 'Sous 18 à 24 heures' : 'Sous 24 à 48 heures',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(publicRef, repairedPublicDoc);
+    }
+
     batch.set(doc(db, 'trackingPublic', parcel.trackingCode, 'events', eventId), publicEventDoc);
     batch.set(doc(db, 'activityLogs', logId), logDoc);
 
-    const vaultEvent = buildVaultDoc(
+    await batch.commit();
+
+    void recordToVault(
       'parcel_event',
       parcel.trackingCode,
       'update',
       eventDoc as unknown as Record<string, unknown>,
       {
         actorUid: actor.uid,
-        actorName: actor.displayName,
-        summary: `${parcel.trackingCode} · ${statusMeta.shortLabel} @ ${agency.name}`,
+        actorName: safeActorName,
+        summary: `${parcel.trackingCode} · ${statusMeta.shortLabel} @ ${safeAgencyName}`,
       }
     );
-    if (vaultEvent) {
-      batch.set(doc(db, 'vaultArchive', vaultEvent.id), vaultEvent);
-    }
 
-    const vaultParcelCopy = buildVaultDoc(
+    void recordToVault(
       'parcel',
       parcel.trackingCode,
       'update',
@@ -1050,16 +1375,20 @@ export async function updateParcelCheckpoint(
       },
       {
         actorUid: actor.uid,
-        actorName: actor.displayName,
+        actorName: safeActorName,
         summary: `${parcel.trackingCode} · Statut ${statusMeta.shortLabel}`,
       }
     );
-    if (vaultParcelCopy) {
-      batch.set(doc(db, 'vaultArchive', vaultParcelCopy.id), vaultParcelCopy);
-    }
-
-    await batch.commit();
   } catch (error) {
+    console.error('updateParcelCheckpoint failed:', {
+      trackingCode: parcel.trackingCode,
+      currentStatus: parcel.status,
+      newStatus,
+      actorRole: safeActorRole,
+      scanMethod: options.scanMethod,
+      parcelUpdateKeys: Object.keys(parcelUpdates),
+      publicUpdateKeys: Object.keys(publicUpdates),
+    });
     handleFirestoreError(error, OperationType.UPDATE, `parcels/${parcel.trackingCode}`);
   }
 }
@@ -1429,8 +1758,8 @@ export async function purgeAllOperationalData(currentUserUid: string): Promise<n
       }
     }
 
-    // 3. Live Tariffs, disputes, checkpoints, activityLogs
-    for (const colName of ['tariffs', 'disputes', 'checkpoints', 'activityLogs'] as const) {
+    // 3. Live Tariffs, disputes, checkpoints, activityLogs, staffInvites, staffAliases
+    for (const colName of ['tariffs', 'disputes', 'checkpoints', 'activityLogs', 'staffInvites', 'staffAliases'] as const) {
       totalDeleted += await deleteCollectionDocs([colName]);
     }
 

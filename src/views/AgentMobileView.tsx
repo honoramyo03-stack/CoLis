@@ -9,6 +9,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { AuthChoicePanel } from '../components/LoginModal';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { QrScannerModal } from '../components/QrScannerModal';
@@ -44,7 +45,7 @@ import {
 import { compressImageFile } from '../utils/imageCompress';
 
 export function AgentMobileView() {
-  const { firebaseUser, profile, effectiveRole, effectiveAgencyId, catalogOptions, signInWithGoogle, signInLoading, authError } = useAuth();
+  const { firebaseUser, profile, effectiveRole, effectivePermissions, effectiveAgencyId, catalogOptions } = useAuth();
   const { pushNotification } = useNotification();
   const [agencies, setAgencies] = useState<Agency[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -71,7 +72,10 @@ export function AgentMobileView() {
   const [savingUpdate, setSavingUpdate] = useState(false);
 
   const todayDateKey = useMemo(() => getTodayDateKey(), []);
-  const staffAllowed = isStaffRole(effectiveRole) && hasPermission(effectiveRole, 'agent_scan', catalogOptions);
+  const staffAllowed =
+    isStaffRole(effectiveRole, effectivePermissions) &&
+    hasPermission(effectiveRole, 'agent_scan', catalogOptions, effectivePermissions);
+  const canDeliverParcel = hasPermission(effectiveRole, 'deliver_parcel', catalogOptions, effectivePermissions);
 
   const loadOperationalData = async () => {
     if (!firebaseUser || !staffAllowed) return;
@@ -80,7 +84,7 @@ export function AgentMobileView() {
       const [ag, vh, px] = await Promise.all([
         fetchAgencies(),
         fetchVehicles(),
-        fetchParcels(effectiveRole, firebaseUser.uid),
+        fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions),
       ]);
       setAgencies(ag);
       setVehicles(vh);
@@ -92,7 +96,7 @@ export function AgentMobileView() {
 
   useEffect(() => {
     void loadOperationalData();
-  }, [firebaseUser, effectiveRole]);
+  }, [firebaseUser, effectiveRole, staffAllowed, effectivePermissions]);
 
   const currentAgency = useMemo(
     () => agencies.find((a) => a.id === effectiveAgencyId) || agencies[0],
@@ -139,6 +143,10 @@ export function AgentMobileView() {
 
   const handleStatusUpdate = async (targetStatus: ParcelStatus) => {
     if (!firebaseUser || !activeParcel) return;
+    if (targetStatus === 'livre' && !canDeliverParcel) {
+      pushNotification("Votre profil ne dispose pas de la responsabilité « Confirmer livraison finale ».", 'warning');
+      return;
+    }
     if (!currentAgency) {
       pushNotification('Aucune agence enregistrée. Demandez à l’administration d’ajouter au moins une agence.', 'warning');
       return;
@@ -178,6 +186,13 @@ export function AgentMobileView() {
       setActiveParcel(null);
       setCodeQuery('');
       await loadOperationalData();
+    } catch (err) {
+      console.error('Checkpoint update error:', err);
+      pushNotification(
+        'Impossible de mettre à jour ce colis : vérifiez vos responsabilités ou contactez l’administration.',
+        'warning',
+        true
+      );
     } finally {
       setSavingUpdate(false);
     }
@@ -193,25 +208,14 @@ export function AgentMobileView() {
   if (!firebaseUser) {
     return (
       <div className="max-w-lg mx-auto px-4 py-12">
-        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
-          <QrCode className="w-10 h-10 text-emerald-700 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900">TanaColis — Espace Agent</h1>
-          <p className="text-sm text-slate-600">
-            Connectez-vous ou inscrivez-vous via ce portail spécial pour activer votre compte Agent et scanner les points de passage des colis.
-          </p>
-          <button
-            type="button"
-            onClick={() => void signInWithGoogle()}
-            disabled={signInLoading}
-            className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl min-h-[48px]"
-          >
-            {signInLoading ? 'Ouverture de la connexion...' : 'Connexion / Inscription Agent'}
-          </button>
-          {authError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 text-left">
-              {authError}
-            </div>
-          )}
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
+          <div className="flex justify-center">
+            <QrCode className="w-10 h-10 text-emerald-700" />
+          </div>
+          <AuthChoicePanel
+            title="TanaColis — Espace Agent"
+            subtitle="Connectez-vous avec l’e-mail ou le nom de l’agent et le mot de passe fournis par l’administration, ou via votre compte Gmail."
+          />
         </div>
       </div>
     );
@@ -393,6 +397,7 @@ export function AgentMobileView() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Note de pointage (optionnel)</label>
                 <input
                   type="text"
+                  maxLength={300}
                   value={actionNote}
                   onChange={(e) => setActionNote(e.target.value)}
                   placeholder="Ex. Chargé dans fourgon, transbordement Bac Soanierana..."
@@ -401,49 +406,55 @@ export function AgentMobileView() {
               </div>
 
               {nextStep?.next === 'livre' && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
-                  <div className="text-xs font-bold text-slate-900">Preuve de livraison finale</div>
-                  <div>
-                    <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer hover:bg-slate-100 min-h-[44px]">
-                      <Camera className="w-4 h-4 text-emerald-700" />
-                      {deliveryPhoto ? 'Photo ajoutée (remplacer)' : 'Prendre / joindre photo de livraison'}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={(e) => void handleDeliveryPhotoUpload(e)}
-                        className="hidden"
-                      />
-                    </label>
-                    {deliveryPhoto && (
-                      <img
-                        src={deliveryPhoto}
-                        alt="Preuve de livraison"
-                        className="mt-2 h-24 rounded-lg border border-slate-200 object-cover"
-                      />
+                canDeliverParcel ? (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+                    <div className="text-xs font-bold text-slate-900">Preuve de livraison finale</div>
+                    <div>
+                      <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer hover:bg-slate-100 min-h-[44px]">
+                        <Camera className="w-4 h-4 text-emerald-700" />
+                        {deliveryPhoto ? 'Photo ajoutée (remplacer)' : 'Prendre / joindre photo de livraison'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={(e) => void handleDeliveryPhotoUpload(e)}
+                          className="hidden"
+                        />
+                      </label>
+                      {deliveryPhoto && (
+                        <img
+                          src={deliveryPhoto}
+                          alt="Preuve de livraison"
+                          className="mt-2 h-24 rounded-lg border border-slate-200 object-cover"
+                        />
+                      )}
+                    </div>
+                    <SignaturePad onChange={setSignatureData} />
+                    {profile?.pinCode && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN Agent (validation sensible)</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={8}
+                          value={pinInput}
+                          onChange={(e) => setPinInput(e.target.value)}
+                          placeholder="PIN"
+                          className="w-36 px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl min-h-[44px]"
+                        />
+                      </div>
                     )}
                   </div>
-                  <SignaturePad onChange={setSignatureData} />
-                  {profile?.pinCode && (
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN Agent (validation sensible)</label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={8}
-                        value={pinInput}
-                        onChange={(e) => setPinInput(e.target.value)}
-                        placeholder="PIN"
-                        className="w-36 px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl min-h-[44px]"
-                      />
-                    </div>
-                  )}
-                </div>
+                ) : (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                    La confirmation de livraison finale est réservée aux agents disposant de cette responsabilité.
+                  </div>
+                )
               )}
 
               {/* Primary 1-Tap Action + Quick Incident Buttons */}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                {nextStep && (
+                {nextStep && (nextStep.next !== 'livre' || canDeliverParcel) && (
                   <button
                     type="button"
                     disabled={savingUpdate}

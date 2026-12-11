@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { CorridorGeoMap } from '../components/CorridorGeoMap';
 import { CorridorMapSvg } from '../components/CorridorMapSvg';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
@@ -57,7 +58,7 @@ interface PublicTrackingViewProps {
 }
 
 export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewProps) {
-  const { firebaseUser, profile, effectiveRole, catalogOptions, signInWithGoogle } = useAuth();
+  const { firebaseUser, profile, effectiveRole, effectivePermissions, catalogOptions, openLoginModal } = useAuth();
   const { pushNotification } = useNotification();
   const [subTab, setSubTab] = useState<'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels'>('track');
   const [codeInput, setCodeInput] = useState(initialTrackingCode || '');
@@ -136,13 +137,13 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   useEffect(() => {
     if (firebaseUser) {
       setReqSenderName(profile?.displayName || firebaseUser.displayName || '');
-      void fetchParcels(effectiveRole, firebaseUser.uid).then(setMyParcels).catch(() => {});
+      void fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions).then(setMyParcels).catch(() => {});
       void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
     } else {
       setMyParcels([]);
       setMyDisputes([]);
     }
-  }, [firebaseUser, profile, effectiveRole]);
+  }, [firebaseUser, profile, effectiveRole, effectivePermissions]);
 
   const performLookup = async (code: string) => {
     const clean = code.trim().toUpperCase();
@@ -267,6 +268,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           uid: firebaseUser.uid,
           displayName: profile?.displayName || firebaseUser.displayName || 'Client',
           role: effectiveRole,
+          permissions: effectivePermissions,
         }
       );
       if (reqPendingPhotos.length > 0) {
@@ -281,7 +283,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
       setShowNewRequest(false);
       setCodeInput(created.trackingCode);
       await performLookup(created.trackingCode);
-      const updatedList = await fetchParcels(effectiveRole, firebaseUser.uid);
+      const updatedList = await fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions);
       setMyParcels(updatedList);
     } finally {
       setSubmittingReq(false);
@@ -325,6 +327,14 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
 
   const statusMeta = tracking ? PARCEL_STATUS_META[tracking.status] : null;
   const activeTariffsList = useMemo(() => tariffs.filter((t) => t.isActive !== false), [tariffs]);
+  const fallbackOriginCity = useMemo(
+    () => (subTab === 'tariffs' ? agencies.find((a) => a.id === estOrigin)?.city : undefined),
+    [subTab, agencies, estOrigin]
+  );
+  const fallbackDestCity = useMemo(
+    () => (subTab === 'tariffs' ? agencies.find((a) => a.id === estDest)?.city : undefined),
+    [subTab, agencies, estDest]
+  );
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-8">
@@ -457,6 +467,18 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => {
+                      document
+                        .getElementById('carte-geographique-colis')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl min-h-[44px]"
+                  >
+                    <MapPin className="w-4 h-4" />
+                    Carte géographique
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPrintMovementsTarget({ tracking, events })}
                     className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl min-h-[44px]"
                   >
@@ -475,7 +497,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                     type="button"
                     onClick={() => {
                       if (!firebaseUser) {
-                        void signInWithGoogle();
+                        openLoginModal();
                       } else {
                         setShowDisputeForm((v) => !v);
                       }
@@ -932,7 +954,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
             ) : (
               <button
                 type="button"
-                onClick={() => void signInWithGoogle()}
+                onClick={openLoginModal}
                 className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
               >
                 Se connecter pour gérer mes colis
@@ -1035,6 +1057,16 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           )}
         </section>
       )}
+
+      {/* Bottom of Client Space: Interactive Geographic Map for Parcel Route & Destination */}
+      <CorridorGeoMap
+        tracking={tracking}
+        events={events}
+        checkpoints={checkpoints}
+        agencies={agencies}
+        fallbackOriginCity={fallbackOriginCity}
+        fallbackDestCity={fallbackDestCity}
+      />
 
       {/* Client New Shipment Request Pop-up Modal */}
       {showNewRequest && firebaseUser && (

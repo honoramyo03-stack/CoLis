@@ -11,6 +11,7 @@ import {
   Download,
   Edit3,
   Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   History,
@@ -35,6 +36,8 @@ import {
   X,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { AuthChoicePanel } from '../components/LoginModal';
+import { MadagascarCitySelect } from '../components/MadagascarCitySelect';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
@@ -118,6 +121,7 @@ import {
   formatDateTime,
   formatDateTimeWithSeconds,
   formatMGA,
+  getRoleDefaultPermissions,
   hasPermission,
   isAdminRole,
   resolveOptionLabel,
@@ -140,9 +144,7 @@ export function AdminDashboardView() {
     firebaseUser,
     profile,
     effectiveRole,
-    signInWithGoogle,
-    signInLoading,
-    authError,
+    effectivePermissions,
     setPreviewRole,
     setPreviewAgencyId,
     catalogOptions,
@@ -300,6 +302,9 @@ export function AdminDashboardView() {
   const [agJobTitle, setAgJobTitle] = useState('');
   const [agAddress, setAgAddress] = useState('');
   const [agNotes, setAgNotes] = useState('');
+  const [agPassword, setAgPassword] = useState('');
+  const [agShowPassword, setAgShowPassword] = useState(false);
+  const [agPermissions, setAgPermissions] = useState<Permission[]>(ROLE_PERMISSIONS.agent);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
 
   // Tariffs multi-grid CRUD + inline validation drafts
@@ -343,8 +348,8 @@ export function AdminDashboardView() {
   const [seedingTestData, setSeedingTestData] = useState(false);
 
   const canAccessAdmin =
-    isAdminRole(effectiveRole, catalogOptions) &&
-    hasPermission(effectiveRole, 'view_admin_dashboard', catalogOptions);
+    isAdminRole(effectiveRole, catalogOptions, effectivePermissions) &&
+    hasPermission(effectiveRole, 'view_admin_dashboard', catalogOptions, effectivePermissions);
 
   const notify = (msg: string, tone: NotificationTone = 'success') => {
     pushNotification(msg, tone);
@@ -411,16 +416,16 @@ export function AdminDashboardView() {
     setLoading(true);
     try {
       const [px, ag, cp, tf, vh, cu, us, dp, lg, pa] = await Promise.all([
-        fetchParcels(effectiveRole, firebaseUser.uid),
+        fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions),
         fetchAgencies(),
         fetchCheckpoints().catch(() => []),
         fetchTariffs(),
         fetchVehicles(),
         fetchCustomers(),
-        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchUsers().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) ? fetchUsers().catch(() => []) : Promise.resolve([]),
         fetchDisputes(true, firebaseUser.uid),
-        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchActivityLogs().catch(() => []) : Promise.resolve([]),
-        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) ? fetchActivityLogs().catch(() => []) : Promise.resolve([]),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
         refreshCatalogOptions().catch(() => undefined),
       ]);
       setParcels(px);
@@ -441,7 +446,7 @@ export function AdminDashboardView() {
 
   useEffect(() => {
     void loadAllData();
-  }, [firebaseUser, effectiveRole, catalogOptions.length]);
+  }, [firebaseUser, effectiveRole, effectivePermissions, catalogOptions.length]);
 
   useEffect(() => {
     const permBySection: Partial<Record<AdminSection, Parameters<typeof hasPermission>[1]>> = {
@@ -451,23 +456,31 @@ export function AdminDashboardView() {
       vehicles: 'manage_vehicles',
       customers: 'manage_customers',
       tariffs: 'manage_tariffs',
-      reports: 'view_reports',
     };
+    if (section === 'reports') {
+      const canSeeReportsSection =
+        hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions);
+      if (!canSeeReportsSection) {
+        setSection('dashboard');
+      }
+      return;
+    }
     if (section === 'lists') {
       const canManageLists =
-        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ||
-        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) ||
-        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions);
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions);
       if (!canManageLists) {
         setSection('dashboard');
       }
       return;
     }
     const requiredPerm = permBySection[section];
-    if (requiredPerm && !hasPermission(effectiveRole, requiredPerm, catalogOptions)) {
+    if (requiredPerm && !hasPermission(effectiveRole, requiredPerm, catalogOptions, effectivePermissions)) {
       setSection('dashboard');
     }
-  }, [effectiveRole, section, catalogOptions]);
+  }, [effectiveRole, effectivePermissions, section, catalogOptions]);
 
   const openParcelDetail = async (parcel: Parcel) => {
     setSelectedParcel(parcel);
@@ -685,6 +698,7 @@ export function AdminDashboardView() {
         uid: firebaseUser.uid,
         displayName: profile?.displayName || firebaseUser.displayName || 'Admin',
         role: effectiveRole,
+        permissions: effectivePermissions,
       };
 
       if (editingParcel) {
@@ -695,7 +709,7 @@ export function AdminDashboardView() {
         resetModalPhotos();
         await loadAllData();
         if (selectedParcel?.trackingCode === editingParcel.trackingCode) {
-          const refreshed = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
+          const refreshed = (await fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions)).find(
             (p) => p.trackingCode === editingParcel.trackingCode
           );
           if (refreshed) await openParcelDetail(refreshed);
@@ -759,7 +773,7 @@ export function AdminDashboardView() {
     );
     notify(`Point de contrôle « ${checkpointLabel} » enregistré.`);
     await loadAllData();
-    const updated = (await fetchParcels(effectiveRole, firebaseUser.uid)).find(
+    const updated = (await fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions)).find(
       (p) => p.trackingCode === selectedParcel.trackingCode
     );
     if (updated) await openParcelDetail(updated);
@@ -849,25 +863,14 @@ export function AdminDashboardView() {
   if (!firebaseUser) {
     return (
       <div className="max-w-lg mx-auto px-4 py-12">
-        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
-          <BarChart3 className="w-10 h-10 text-emerald-700 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900">TanaColis — Console Administration</h1>
-          <p className="text-sm text-slate-600">
-            Connectez-vous avec votre compte administrateur pour piloter les agences, agents, colis, tarifs et rapports.
-          </p>
-          <button
-            type="button"
-            onClick={() => void signInWithGoogle()}
-            disabled={signInLoading}
-            className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl min-h-[48px]"
-          >
-            {signInLoading ? 'Ouverture de la connexion...' : 'Connexion Administrateur'}
-          </button>
-          {authError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 text-left">
-              {authError}
-            </div>
-          )}
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
+          <div className="flex justify-center">
+            <BarChart3 className="w-10 h-10 text-emerald-700" />
+          </div>
+          <AuthChoicePanel
+            title="TanaColis — Console Administration"
+            subtitle="Connectez-vous avec les identifiants créés par l’administration (e-mail / nom et mot de passe) ou avec votre compte Gmail."
+          />
         </div>
       </div>
     );
@@ -962,6 +965,9 @@ export function AdminDashboardView() {
     setAgJobTitle('');
     setAgAddress('');
     setAgNotes('');
+    setAgPassword('');
+    setAgShowPassword(false);
+    setAgPermissions(getRoleDefaultPermissions('agent', catalogOptions));
     resetModalPhotos();
     setShowAgentModal(true);
   };
@@ -979,6 +985,13 @@ export function AdminDashboardView() {
     setAgJobTitle(u.jobTitle || '');
     setAgAddress(u.address || '');
     setAgNotes(u.notes || '');
+    setAgPassword('');
+    setAgShowPassword(false);
+    setAgPermissions(
+      Array.isArray(u.permissions)
+        ? [...u.permissions]
+        : getRoleDefaultPermissions(u.role, catalogOptions)
+    );
     loadModalPhotos('users', u.uid);
     setShowAgentModal(true);
   };
@@ -1069,22 +1082,29 @@ export function AdminDashboardView() {
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'dashboard', label: 'Tableau de bord', icon: <BarChart3 className="w-4 h-4" />, visible: true },
-    { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels', catalogOptions) },
-    { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents', catalogOptions) },
-    { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies', catalogOptions) },
-    { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles', catalogOptions) },
-    { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers', catalogOptions) },
-    { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) },
+    { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels', catalogOptions, effectivePermissions) },
+    { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) },
+    { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies', catalogOptions, effectivePermissions) },
+    { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions) },
+    { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_customers', catalogOptions, effectivePermissions) },
+    { id: 'tariffs', label: 'Tarifs & Paiements', icon: <CreditCard className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_tariffs', catalogOptions, effectivePermissions) },
     {
       id: 'lists',
       label: 'Listes & Personnalisation',
       icon: <SlidersHorizontal className="w-4 h-4" />,
       visible:
-        hasPermission(effectiveRole, 'manage_agents', catalogOptions) ||
-        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions) ||
-        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions),
+        hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_tariffs', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions),
     },
-    { id: 'reports', label: 'Rapports & Litiges', icon: <FileSpreadsheet className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'view_reports', catalogOptions) },
+    {
+      id: 'reports',
+      label: 'Rapports & Litiges',
+      icon: <FileSpreadsheet className="w-4 h-4" />,
+      visible:
+        hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions),
+    },
   ];
 
   const visibleNavItems = navItems.filter((n) => n.visible);
@@ -1523,17 +1543,19 @@ export function AdminDashboardView() {
           ))}
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-          <div className="text-xs font-semibold text-slate-800">Actions rapides</div>
-          <button
-            type="button"
-            onClick={openCreateParcelModal}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl min-h-[42px]"
-          >
-            <Plus className="w-4 h-4" />
-            Créer un colis
-          </button>
-        </div>
+        {hasPermission(effectiveRole, 'register_parcel', catalogOptions, effectivePermissions) && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="text-xs font-semibold text-slate-800">Actions rapides</div>
+            <button
+              type="button"
+              onClick={openCreateParcelModal}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl min-h-[42px]"
+            >
+              <Plus className="w-4 h-4" />
+              Créer un colis
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Main Content */}
@@ -1719,14 +1741,16 @@ export function AdminDashboardView() {
                   Archivés
                 </label>
               </div>
-              <button
-                type="button"
-                onClick={openCreateParcelModal}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px] shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                Nouveau colis
-              </button>
+              {hasPermission(effectiveRole, 'register_parcel', catalogOptions, effectivePermissions) && (
+                <button
+                  type="button"
+                  onClick={openCreateParcelModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[42px] shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nouveau colis
+                </button>
+              )}
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
@@ -2043,8 +2067,9 @@ export function AdminDashboardView() {
                             value={u.role}
                             onChange={(val) => {
                               const role = val as UserRole;
-                              void updateUserProfileAdmin(u.uid, { role }).then(() => {
-                                notify(`Rôle mis à jour pour ${u.displayName}`);
+                              const defaultPerms = getRoleDefaultPermissions(role, catalogOptions);
+                              void updateUserProfileAdmin(u.uid, { role, permissions: defaultPerms }).then(() => {
+                                notify(`Rôle et responsabilités mis à jour pour ${u.displayName}`);
                                 void loadAllData();
                               });
                             }}
@@ -2937,6 +2962,7 @@ export function AdminDashboardView() {
         {/* 4.9 RAPPORTS & LITIGES */}
         {section === 'reports' && (
           <div className="space-y-6">
+            {hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) && (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div>
@@ -3045,8 +3071,10 @@ export function AdminDashboardView() {
                 </div>
               </div>
             </div>
+            )}
 
             {/* Litiges */}
+            {hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions) && (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
               <div className="flex items-center gap-2 text-base font-bold text-slate-900">
                 <ShieldAlert className="w-5 h-5 text-amber-600" />
@@ -3170,6 +3198,7 @@ export function AdminDashboardView() {
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
 
@@ -3399,7 +3428,7 @@ export function AdminDashboardView() {
             )}
 
             {/* Manual Override Form with Mandatory Justification & Checkpoint Selection */}
-            {hasPermission(effectiveRole, 'override_status', catalogOptions) && (
+            {hasPermission(effectiveRole, 'override_status', catalogOptions, effectivePermissions) && (
               <form onSubmit={handleManualOverride} className="border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="text-xs font-bold text-slate-900">
                   Nouveau point de contrôle / correction manuelle du statut
@@ -3483,7 +3512,7 @@ export function AdminDashboardView() {
                       <Archive className="w-3.5 h-3.5" />
                       Archiver
                     </button>
-                    {hasPermission(effectiveRole, 'delete_parcel', catalogOptions) && (
+                    {hasPermission(effectiveRole, 'delete_parcel', catalogOptions, effectivePermissions) && (
                       <button
                         type="button"
                         onClick={() => {
@@ -4169,45 +4198,84 @@ export function AdminDashboardView() {
               try {
                 const agObj = agencies.find((a) => a.id === agAgencyId);
                 if (editingAgent) {
-                  await updateUserProfileAdmin(editingAgent.uid, {
-                    displayName: agDisplayName.trim(),
-                    email: agEmail.trim(),
-                    phone: agPhone.trim(),
-                    role: agRole,
-                    agencyId: agObj?.id || '',
-                    agencyName: agObj?.name || '',
-                    status: agStatus,
-                    pinCode: agPinCode.trim(),
-                    badgeNumber: agBadgeNumber.trim(),
-                    jobTitle: agJobTitle.trim(),
-                    address: agAddress.trim(),
-                    notes: agNotes.trim(),
-                  });
-                  await syncModalPhotosIfNeeded('users', editingAgent.uid);
+                  const res = await updateUserProfileAdmin(
+                    editingAgent.uid,
+                    {
+                      displayName: agDisplayName.trim(),
+                      email: agEmail.trim(),
+                      phone: agPhone.trim(),
+                      role: agRole,
+                      permissions: agPermissions,
+                      agencyId: agObj?.id || '',
+                      agencyName: agObj?.name || '',
+                      status: agStatus,
+                      pinCode: agPinCode.trim(),
+                      badgeNumber: agBadgeNumber.trim(),
+                      jobTitle: agJobTitle.trim(),
+                      address: agAddress.trim(),
+                      notes: agNotes.trim(),
+                    },
+                    { password: agPassword }
+                  );
+                  await syncModalPhotosIfNeeded('users', res.uid);
                   setShowAgentModal(false);
                   setEditingAgent(null);
                   resetModalPhotos();
-                  notify(`Informations de ${agDisplayName} mises à jour.`);
+                  if (res.authStatus === 'email_provider_disabled') {
+                    notify(
+                      `Profil de ${agDisplayName} mis à jour (Gmail prêt). Activez « E-mail/Mot de passe » dans Firebase Console → Authentication pour la connexion par mot de passe.`,
+                      'warning'
+                    );
+                  } else if (res.authStatus === 'email_already_in_use') {
+                    notify(
+                      `Profil de ${agDisplayName} mis à jour (cet e-mail possède déjà un compte de connexion existant).`,
+                      'warning'
+                    );
+                  } else if (res.authStatus === 'weak_password') {
+                    notify('Le mot de passe doit contenir au moins 6 caractères.', 'warning');
+                  } else {
+                    notify(`Informations et responsabilités de ${agDisplayName} mises à jour.`);
+                  }
                   await loadAllData();
                 } else {
-                  const createdUid = await createUserProfileAdmin({
-                    displayName: agDisplayName.trim(),
-                    email: agEmail.trim(),
-                    phone: agPhone.trim(),
-                    role: agRole,
-                    agencyId: agObj?.id || '',
-                    agencyName: agObj?.name || '',
-                    status: agStatus,
-                    pinCode: agPinCode.trim(),
-                    badgeNumber: agBadgeNumber.trim(),
-                    jobTitle: agJobTitle.trim(),
-                    address: agAddress.trim(),
-                    notes: agNotes.trim(),
-                  });
-                  await syncModalPhotosIfNeeded('users', createdUid);
+                  const res = await createUserProfileAdmin(
+                    {
+                      displayName: agDisplayName.trim(),
+                      email: agEmail.trim(),
+                      phone: agPhone.trim(),
+                      role: agRole,
+                      permissions: agPermissions,
+                      agencyId: agObj?.id || '',
+                      agencyName: agObj?.name || '',
+                      status: agStatus,
+                      pinCode: agPinCode.trim(),
+                      badgeNumber: agBadgeNumber.trim(),
+                      jobTitle: agJobTitle.trim(),
+                      address: agAddress.trim(),
+                      notes: agNotes.trim(),
+                    },
+                    { password: agPassword }
+                  );
+                  await syncModalPhotosIfNeeded('users', res.uid);
                   setShowAgentModal(false);
                   resetModalPhotos();
-                  notify(`Agent / membre ${agDisplayName} ajouté.`);
+                  if (res.authStatus === 'email_provider_disabled') {
+                    notify(
+                      `Agent ${agDisplayName} créé (accès Gmail prêt). Pour activer la connexion par mot de passe, activez « E-mail/Mot de passe » dans Firebase Console → Authentication.`,
+                      'warning'
+                    );
+                  } else if (res.authStatus === 'email_already_in_use') {
+                    notify(
+                      `Agent ${agDisplayName} créé avec son e-mail existant (Gmail ou ancien mot de passe conservé).`,
+                      'warning'
+                    );
+                  } else if (res.authStatus === 'weak_password') {
+                    notify('Agent créé mais mot de passe trop court (minimum 6 caractères requis).', 'warning');
+                  } else if (res.authStatus === 'created') {
+                    notify(`Agent ${agDisplayName} créé avec accès formulaire (e-mail / nom + mot de passe) et Gmail.`);
+                  } else {
+                    notify(`Agent / membre ${agDisplayName} ajouté.`);
+                  }
                   await loadAllData();
                 }
               } finally {
@@ -4235,13 +4303,42 @@ export function AdminDashboardView() {
 
             <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nom complet (identifiant de connexion)</label>
                 <input required value={agDisplayName} onChange={(e) => setAgDisplayName(e.target.value)} placeholder="Nom complet" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email (identifiant formulaire &amp; Gmail)</label>
                 <input type="email" required value={agEmail} onChange={(e) => setAgEmail(e.target.value)} placeholder="agent@tanacolis.mg" className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
+              {(!editingAgent || editingAgent.uid.startsWith('USR-')) && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Mot de passe de connexion (accès formulaire · min. 6 caractères)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={agShowPassword ? 'text' : 'password'}
+                      minLength={6}
+                      value={agPassword}
+                      onChange={(e) => setAgPassword(e.target.value)}
+                      placeholder={
+                        editingAgent
+                          ? 'Définir un mot de passe pour activer la connexion par formulaire...'
+                          : 'Laisser vide si connexion uniquement par Gmail, sinon min. 6 caractères'
+                      }
+                      className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAgShowPassword((v) => !v)}
+                      aria-label={agShowPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
+                    >
+                      {agShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone</label>
                 <input value={agPhone} onChange={(e) => setAgPhone(e.target.value)} placeholder="+261 34 ..." className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
@@ -4251,13 +4348,68 @@ export function AdminDashboardView() {
                 <input value={agBadgeNumber} onChange={(e) => setAgBadgeNumber(e.target.value)} placeholder="Ex. AGT-TC-04" className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl min-h-[40px]" />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Rôle</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">Rôle principal</label>
+                  {editingAgent && (
+                    <button
+                      type="button"
+                      onClick={() => setAgPermissions(getRoleDefaultPermissions(agRole, catalogOptions))}
+                      className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                    >
+                      Appliquer les droits du rôle
+                    </button>
+                  )}
+                </div>
                 <AdaptiveChoiceField
                   ariaLabel="Rôle du membre"
                   value={agRole}
-                  onChange={(val) => setAgRole(val as UserRole)}
+                  onChange={(val) => {
+                    const nextRole = val as UserRole;
+                    setAgRole(nextRole);
+                    if (!editingAgent) {
+                      setAgPermissions(getRoleDefaultPermissions(nextRole, catalogOptions));
+                    }
+                  }}
                   options={roleOptions.map((o) => ({ value: o.value, label: o.label }))}
                 />
+              </div>
+              <div className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Responsabilités attribuées ({agPermissions.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    L&apos;agent accèdera uniquement aux espaces cochés
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {(Object.entries(PERMISSION_LABELS) as Array<[Permission, string]>).map(([perm, label]) => {
+                    const checked = agPermissions.includes(perm);
+                    return (
+                      <label
+                        key={perm}
+                        className="flex items-center gap-2 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer hover:border-emerald-400"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(evt) => {
+                            const nextChecked = evt.target.checked;
+                            setAgPermissions((prev) =>
+                              nextChecked
+                                ? prev.includes(perm)
+                                  ? prev
+                                  : [...prev, perm]
+                                : prev.filter((p) => p !== perm)
+                            );
+                          }}
+                          className="w-3.5 h-3.5 accent-emerald-700 shrink-0"
+                        />
+                        <span className="truncate">{label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
               <div className={agencies.length <= 3 ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Agence rattachée</label>
@@ -4427,15 +4579,13 @@ export function AdminDashboardView() {
                   className="w-full px-3 py-2 font-mono uppercase border border-slate-300 rounded-xl min-h-[40px]"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Ville</label>
-                <input
-                  required
-                  minLength={2}
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ville (ordre alphabétique OpenStreetMap)</label>
+                <MadagascarCitySelect
+                  ariaLabel="Ville de l'agence"
                   value={agencyCity}
-                  onChange={(e) => setAgencyCity(e.target.value)}
-                  placeholder="Ex. Fénérive-Est"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                  onChange={setAgencyCity}
+                  placeholder="Sélectionner la ville de l'agence..."
                 />
               </div>
               <div className="sm:col-span-2">
@@ -4652,15 +4802,13 @@ export function AdminDashboardView() {
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Ville / Localité</label>
-                <input
-                  required
-                  minLength={2}
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ville / Localité (ordre alphabétique OpenStreetMap)</label>
+                <MadagascarCitySelect
+                  ariaLabel="Ville ou localité du point de contrôle"
                   value={cpCity}
-                  onChange={(e) => setCpCity(e.target.value)}
-                  placeholder="Ex. Soanierana-Ivongo"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl min-h-[40px]"
+                  onChange={setCpCity}
+                  placeholder="Sélectionner la ville du point de contrôle..."
                 />
               </div>
               <div>
