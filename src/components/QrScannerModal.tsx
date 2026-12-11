@@ -75,6 +75,12 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraFileRef = useRef<HTMLInputElement | null>(null);
   const galleryFileRef = useRef<HTMLInputElement | null>(null);
+  const onDetectedRef = useRef(onDetected);
+  const detectedOnceRef = useRef(false);
+
+  useEffect(() => {
+    onDetectedRef.current = onDetected;
+  }, [onDetected]);
 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [photoScanStatus, setPhotoScanStatus] = useState<string | null>(null);
@@ -89,6 +95,12 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
       return true;
     }
   })();
+
+  const emitDetected = useCallback((code: string, method: 'qr' | 'barcode') => {
+    if (detectedOnceRef.current) return;
+    detectedOnceRef.current = true;
+    onDetectedRef.current(code, method);
+  }, []);
 
   const handleScanPhotoFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -118,7 +130,6 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
           ? new BarcodeDetectorCtor({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] })
           : null;
 
-        // Scan full frame + center crops at multiple target dimensions
         const regions = [
           { scaleCrop: 1.0, targets: [1400, 900, 600] },
           { scaleCrop: 0.65, targets: [1000, 700] },
@@ -144,7 +155,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
                 if (hits.length > 0 && hits[0].rawValue) {
                   const code = extractTrackingCode(hits[0].rawValue);
                   const method = hits[0].format === 'qr_code' ? 'qr' : 'barcode';
-                  onDetected(code, method);
+                  emitDetected(code, method);
                   return;
                 }
               } catch {
@@ -157,7 +168,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
               inversionAttempts: 'attemptBoth',
             });
             if (directQr?.data) {
-              onDetected(extractTrackingCode(directQr.data), 'qr');
+              emitDetected(extractTrackingCode(directQr.data), 'qr');
               return;
             }
 
@@ -166,7 +177,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
               inversionAttempts: 'attemptBoth',
             });
             if (boostedQr?.data) {
-              onDetected(extractTrackingCode(boostedQr.data), 'qr');
+              emitDetected(extractTrackingCode(boostedQr.data), 'qr');
               return;
             }
           }
@@ -182,18 +193,22 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
         setScanningPhoto(false);
       }
     },
-    [onDetected]
+    [emitDetected]
   );
 
   useEffect(() => {
     let stream: MediaStream | null = null;
-    let rafId = 0;
+    let timerId = 0;
     let active = true;
 
     async function openCameraStream(): Promise<MediaStream> {
       try {
         return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
           audio: false,
         });
       } catch (firstErr) {
@@ -226,7 +241,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
 
         const BarcodeDetectorCtor = (window as unknown as {
           BarcodeDetector?: new (opts: { formats: string[] }) => {
-            detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue: string; format: string }>>;
+            detect: (src: HTMLVideoElement | HTMLCanvasElement) => Promise<Array<{ rawValue: string; format: string }>>;
           };
         }).BarcodeDetector;
 
@@ -235,17 +250,18 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
           : null;
 
         const scanLoop = async () => {
-          if (!active || !videoRef.current) return;
+          if (!active || detectedOnceRef.current || !videoRef.current) return;
           const video = videoRef.current;
 
-          if (video.readyState === video.HAVE_ENOUGH_DATA) {
+          if (video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth > 0) {
             if (detector) {
               try {
                 const hits = await detector.detect(video);
                 if (hits.length > 0 && hits[0].rawValue) {
                   const code = extractTrackingCode(hits[0].rawValue);
                   const method = hits[0].format === 'qr_code' ? 'qr' : 'barcode';
-                  onDetected(code, method);
+                  if (stream) stream.getTracks().forEach((t) => t.stop());
+                  emitDetected(code, method);
                   return;
                 }
               } catch {
@@ -253,31 +269,37 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
               }
             }
 
-            if (canvasRef.current && video.videoWidth > 0) {
+            if (canvasRef.current) {
               const canvas = canvasRef.current;
-              canvas.width = video.videoWidth;
-              canvas.height = video.videoHeight;
-              const ctx = canvas.getContext('2d');
+              const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+              canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+              canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+              const ctx = canvas.getContext('2d', { willReadFrequently: true });
               if (ctx) {
                 ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
                 const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                const qr = jsQR(imgData.data, imgData.width, imgData.height);
+                const qr = jsQR(imgData.data, imgData.width, imgData.height, {
+                  inversionAttempts: 'attemptBoth',
+                });
                 if (qr?.data) {
-                  onDetected(extractTrackingCode(qr.data), 'qr');
+                  if (stream) stream.getTracks().forEach((t) => t.stop());
+                  emitDetected(extractTrackingCode(qr.data), 'qr');
                   return;
                 }
               }
             }
           }
 
-          rafId = requestAnimationFrame(() => {
-            void scanLoop();
-          });
+          if (active && !detectedOnceRef.current) {
+            timerId = window.setTimeout(() => {
+              void scanLoop();
+            }, 110);
+          }
         };
 
-        rafId = requestAnimationFrame(() => {
+        timerId = window.setTimeout(() => {
           void scanLoop();
-        });
+        }, 150);
       } catch (err) {
         const errName = err instanceof Error ? err.name : '';
         if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
@@ -298,17 +320,17 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
 
     return () => {
       active = false;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
       if (stream) {
         stream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [onDetected, cameraRetryKey, isInIframe]);
+  }, [cameraRetryKey, isInIframe, emitDetected]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
-    onDetected(extractTrackingCode(manualInput), 'qr');
+    emitDetected(extractTrackingCode(manualInput), 'qr');
   };
 
   return (

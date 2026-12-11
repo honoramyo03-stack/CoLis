@@ -29,6 +29,27 @@ function formatClockWithSeconds(now: Date): string {
   });
 }
 
+function LiveClock() {
+  const [clockText, setClockText] = useState<string>(() => formatClockWithSeconds(new Date()));
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClockText(formatClockWithSeconds(new Date()));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <time
+      dateTime={clockText}
+      aria-label="Heure actuelle"
+      className="font-mono text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap"
+    >
+      {clockText}
+    </time>
+  );
+}
+
 function MainShell() {
   const {
     firebaseUser,
@@ -51,7 +72,6 @@ function MainShell() {
   } = useAuth();
 
   const [initialTrackCode, setInitialTrackCode] = useState<string>('');
-  const [clockText, setClockText] = useState<string>(() => formatClockWithSeconds(new Date()));
   const [agencies, setAgencies] = useState<Agency[]>([]);
 
   useEffect(() => {
@@ -60,13 +80,6 @@ function MainShell() {
     if (track) {
       setInitialTrackCode(track.trim().toUpperCase());
     }
-  }, []);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setClockText(formatClockWithSeconds(new Date()));
-    }, 1000);
-    return () => window.clearInterval(id);
   }, []);
 
   const isSuperOrAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
@@ -111,13 +124,7 @@ function MainShell() {
               TanaColis
             </button>
             <span className="text-slate-300 select-none" aria-hidden="true">·</span>
-            <time
-              dateTime={clockText}
-              aria-label="Heure actuelle"
-              className="font-mono text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap"
-            >
-              {clockText}
-            </time>
+            <LiveClock />
           </div>
 
           {/* Zone 2: Only visible on special portals */}

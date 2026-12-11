@@ -446,6 +446,61 @@ service cloud.firestore {
         && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidParcelUpdate(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return data.keys().hasAll([
+        'trackingCode', 'originAgencyId', 'originAgencyName', 'destinationAgencyId', 'destinationAgencyName',
+        'senderName', 'senderPhone', 'recipientName', 'recipientPhone', 'contentDescription',
+        'parcelCount', 'weightKg', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod',
+        'paymentStatus', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'trackingCode', 'originAgencyId', 'originAgencyName', 'destinationAgencyId', 'destinationAgencyName',
+          'currentAgencyId', 'currentAgencyName', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone',
+          'deliveryAddress', 'pickupPoint', 'contentDescription', 'parcelCount', 'weightKg', 'dimensions',
+          'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
+          'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
+          'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
+          'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.status in ['enregistre', 'en_attente_depart', 'en_transit', 'arrive_toamasina', 'en_route_mananara', 'arrive_agence', 'en_livraison', 'livre', 'en_retard', 'signale_perdu', 'annule']
+        && data.paymentStatus in ['paye', 'non_paye', 'partiel']
+        && (!changed.hasAny(['originAgencyId']) || (data.originAgencyId is string && data.originAgencyId.size() <= 64))
+        && (!changed.hasAny(['originAgencyName']) || (data.originAgencyName is string && data.originAgencyName.size() <= 120))
+        && (!changed.hasAny(['destinationAgencyId']) || (data.destinationAgencyId is string && data.destinationAgencyId.size() <= 64))
+        && (!changed.hasAny(['destinationAgencyName']) || (data.destinationAgencyName is string && data.destinationAgencyName.size() <= 120))
+        && (!changed.hasAny(['currentAgencyId']) || data.currentAgencyId == null || (data.currentAgencyId is string && data.currentAgencyId.size() <= 64))
+        && (!changed.hasAny(['currentAgencyName']) || data.currentAgencyName == null || (data.currentAgencyName is string && data.currentAgencyName.size() <= 120))
+        && (!changed.hasAny(['senderName']) || (data.senderName is string && data.senderName.size() <= 140))
+        && (!changed.hasAny(['senderPhone']) || (data.senderPhone is string && data.senderPhone.size() <= 40))
+        && (!changed.hasAny(['recipientName']) || (data.recipientName is string && data.recipientName.size() <= 140))
+        && (!changed.hasAny(['recipientPhone']) || (data.recipientPhone is string && data.recipientPhone.size() <= 40))
+        && (!changed.hasAny(['deliveryAddress']) || data.deliveryAddress == null || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
+        && (!changed.hasAny(['pickupPoint']) || data.pickupPoint == null || (data.pickupPoint is string && data.pickupPoint.size() <= 140))
+        && (!changed.hasAny(['contentDescription']) || (data.contentDescription is string && data.contentDescription.size() <= 400))
+        && (!changed.hasAny(['parcelCount']) || (data.parcelCount is number && data.parcelCount >= 1 && data.parcelCount <= 1000))
+        && (!changed.hasAny(['weightKg']) || (data.weightKg is number && data.weightKg > 0 && data.weightKg <= 25000))
+        && (!changed.hasAny(['dimensions']) || data.dimensions == null || (data.dimensions is string && data.dimensions.size() <= 64))
+        && (!changed.hasAny(['declaredValueMGA']) || data.declaredValueMGA == null || (data.declaredValueMGA is number && data.declaredValueMGA >= 0))
+        && (!changed.hasAny(['fragile']) || data.fragile is bool)
+        && (!changed.hasAny(['transportMode']) || (data.transportMode is string && data.transportMode.size() <= 64))
+        && (!changed.hasAny(['priceMGA']) || (data.priceMGA is number && data.priceMGA >= 0))
+        && (!changed.hasAny(['paymentMethod']) || (data.paymentMethod is string && data.paymentMethod.size() <= 64))
+        && (!changed.hasAny(['receiptNumber']) || data.receiptNumber == null || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!changed.hasAny(['assignedAgentUid']) || data.assignedAgentUid == null || (data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128))
+        && (!changed.hasAny(['assignedAgentName']) || data.assignedAgentName == null || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
+        && (!changed.hasAny(['assignedVehicleId']) || data.assignedVehicleId == null || (data.assignedVehicleId is string && data.assignedVehicleId.size() <= 64))
+        && (!changed.hasAny(['assignedVehiclePlate']) || data.assignedVehiclePlate == null || (data.assignedVehiclePlate is string && data.assignedVehiclePlate.size() <= 32))
+        && (!changed.hasAny(['parcelPhotoDataUrl']) || data.parcelPhotoDataUrl == null || (data.parcelPhotoDataUrl is string && data.parcelPhotoDataUrl.size() <= 950000))
+        && (!changed.hasAny(['deliveryPhotoDataUrl']) || data.deliveryPhotoDataUrl == null || (data.deliveryPhotoDataUrl is string && data.deliveryPhotoDataUrl.size() <= 950000))
+        && (!changed.hasAny(['recipientSignatureDataUrl']) || data.recipientSignatureDataUrl == null || (data.recipientSignatureDataUrl is string && data.recipientSignatureDataUrl.size() <= 600000))
+        && (!changed.hasAny(['internalComments']) || data.internalComments == null || (data.internalComments is string && data.internalComments.size() <= 1000))
+        && (!changed.hasAny(['disputeStatus']) || data.disputeStatus == null || (data.disputeStatus in ['', 'aucun', 'ouvert', 'resolu']))
+        && (!changed.hasAny(['isArchived']) || data.isArchived == null || (data.isArchived is bool))
+        && (!changed.hasAny(['photoCount']) || data.photoCount == null || (data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 10000))
+        && isValidTimestamp(data.updatedAt);
+    }
+
     function isValidParcelEvent(data) {
       return data.keys().hasAll(['id', 'trackingCode', 'newStatus', 'statusLabel', 'checkpointName', 'actorUid', 'actorName', 'actorRole', 'scanMethod', 'createdAt'])
         && data.keys().hasOnly(['id', 'trackingCode', 'previousStatus', 'newStatus', 'statusLabel', 'agencyId', 'agencyName', 'checkpointName', 'actorUid', 'actorName', 'actorRole', 'vehicleId', 'vehiclePlate', 'scanMethod', 'justification', 'note', 'deviceInfo', 'createdAt'])
@@ -479,7 +534,7 @@ service cloud.firestore {
         && data.destinationCity is string && data.destinationCity.size() <= 80
         && data.currentCheckpoint is string && data.currentCheckpoint.size() <= 120
         && data.corridorProgress is int && data.corridorProgress >= 0 && data.corridorProgress <= 100
-        && (!('parcelCount' in data) || data.parcelCount == null || (data.parcelCount is int && data.parcelCount >= 1))
+        && (!('parcelCount' in data) || data.parcelCount == null || (data.parcelCount is number && data.parcelCount >= 1))
         && (!('weightKg' in data) || data.weightKg == null || (data.weightKg is number && data.weightKg > 0))
         && (!('transportMode' in data) || data.transportMode == null || (data.transportMode is string && data.transportMode.size() <= 64))
         && (!('fragile' in data) || data.fragile == null || (data.fragile is bool))
@@ -790,7 +845,7 @@ service cloud.firestore {
           isAgencyManager() ||
           (incoming().status == 'enregistre' && incoming().paymentStatus == 'non_paye')
         );
-      allow update: if isVerifiedOrPassword() && isValidId(parcelId) && isValidParcel(incoming())
+      allow update: if isVerifiedOrPassword() && isValidId(parcelId) && isValidParcelUpdate(incoming(), existing())
         && incoming().trackingCode == existing().trackingCode
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
