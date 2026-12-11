@@ -188,8 +188,19 @@ export function AgentMobileView() {
       await loadOperationalData();
     } catch (err) {
       console.error('Checkpoint update error:', err);
+      let detailHint = '';
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message) as { path?: string; error?: string };
+          if (parsed?.path) {
+            detailHint = ` (${parsed.path}${parsed.error && parsed.error !== 'Missing or insufficient permissions.' ? ` — ${parsed.error}` : ''})`;
+          }
+        } catch {
+          // ignore non-JSON error messages
+        }
+      }
       pushNotification(
-        'Impossible de mettre à jour ce colis : vérifiez vos responsabilités ou contactez l’administration.',
+        `Impossible de mettre à jour ce colis${detailHint} : vérifiez vos responsabilités ou contactez l’administration.`,
         'warning',
         true
       );

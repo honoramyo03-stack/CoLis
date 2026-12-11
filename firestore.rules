@@ -410,38 +410,38 @@ service cloud.firestore {
         && data.originAgencyName is string && data.originAgencyName.size() <= 120
         && data.destinationAgencyId is string && data.destinationAgencyId.size() <= 64
         && data.destinationAgencyName is string && data.destinationAgencyName.size() <= 120
-        && (!('currentAgencyId' in data) || (data.currentAgencyId is string && data.currentAgencyId.size() <= 64))
-        && (!('currentAgencyName' in data) || (data.currentAgencyName is string && data.currentAgencyName.size() <= 120))
-        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 140
-        && data.senderPhone is string && data.senderPhone.size() >= 4 && data.senderPhone.size() <= 40
-        && data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 140
-        && data.recipientPhone is string && data.recipientPhone.size() >= 4 && data.recipientPhone.size() <= 40
-        && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
-        && (!('pickupPoint' in data) || (data.pickupPoint is string && data.pickupPoint.size() <= 140))
-        && data.contentDescription is string && data.contentDescription.size() >= 2 && data.contentDescription.size() <= 400
+        && (!('currentAgencyId' in data) || data.currentAgencyId == null || (data.currentAgencyId is string && data.currentAgencyId.size() <= 64))
+        && (!('currentAgencyName' in data) || data.currentAgencyName == null || (data.currentAgencyName is string && data.currentAgencyName.size() <= 120))
+        && data.senderName is string && data.senderName.size() <= 140
+        && data.senderPhone is string && data.senderPhone.size() <= 40
+        && data.recipientName is string && data.recipientName.size() <= 140
+        && data.recipientPhone is string && data.recipientPhone.size() <= 40
+        && (!('deliveryAddress' in data) || data.deliveryAddress == null || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
+        && (!('pickupPoint' in data) || data.pickupPoint == null || (data.pickupPoint is string && data.pickupPoint.size() <= 140))
+        && data.contentDescription is string && data.contentDescription.size() <= 400
         && data.parcelCount is int && data.parcelCount >= 1 && data.parcelCount <= 500
         && data.weightKg is number && data.weightKg > 0 && data.weightKg <= 25000
-        && (!('dimensions' in data) || (data.dimensions is string && data.dimensions.size() <= 64))
-        && (!('declaredValueMGA' in data) || (data.declaredValueMGA is number && data.declaredValueMGA >= 0))
+        && (!('dimensions' in data) || data.dimensions == null || (data.dimensions is string && data.dimensions.size() <= 64))
+        && (!('declaredValueMGA' in data) || data.declaredValueMGA == null || (data.declaredValueMGA is number && data.declaredValueMGA >= 0))
         && data.fragile is bool
-        && isValidId(data.transportMode) && data.transportMode.size() >= 2 && data.transportMode.size() <= 64
+        && data.transportMode is string && data.transportMode.size() <= 64
         && data.priceMGA is number && data.priceMGA >= 0
-        && isValidId(data.paymentMethod) && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 64
+        && data.paymentMethod is string && data.paymentMethod.size() <= 64
         && data.paymentStatus in ['paye', 'non_paye', 'partiel']
-        && (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!('receiptNumber' in data) || data.receiptNumber == null || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
         && data.status in ['enregistre', 'en_attente_depart', 'en_transit', 'arrive_toamasina', 'en_route_mananara', 'arrive_agence', 'en_livraison', 'livre', 'en_retard', 'signale_perdu', 'annule']
-        && (!('assignedAgentUid' in data) || (data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128))
-        && (!('assignedAgentName' in data) || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
-        && (!('assignedVehicleId' in data) || (data.assignedVehicleId is string && data.assignedVehicleId.size() <= 64))
-        && (!('assignedVehiclePlate' in data) || (data.assignedVehiclePlate is string && data.assignedVehiclePlate.size() <= 32))
-        && (!('parcelPhotoDataUrl' in data) || (data.parcelPhotoDataUrl is string && data.parcelPhotoDataUrl.size() <= 700000))
-        && (!('deliveryPhotoDataUrl' in data) || (data.deliveryPhotoDataUrl is string && data.deliveryPhotoDataUrl.size() <= 700000))
-        && (!('recipientSignatureDataUrl' in data) || (data.recipientSignatureDataUrl is string && data.recipientSignatureDataUrl.size() <= 400000))
-        && (!('internalComments' in data) || (data.internalComments is string && data.internalComments.size() <= 1000))
-        && (!('disputeStatus' in data) || (data.disputeStatus in ['aucun', 'ouvert', 'resolu']))
-        && (!('isArchived' in data) || (data.isArchived is bool))
-        && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
-        && isValidId(data.createdByUid)
+        && (!('assignedAgentUid' in data) || data.assignedAgentUid == null || (data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128))
+        && (!('assignedAgentName' in data) || data.assignedAgentName == null || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
+        && (!('assignedVehicleId' in data) || data.assignedVehicleId == null || (data.assignedVehicleId is string && data.assignedVehicleId.size() <= 64))
+        && (!('assignedVehiclePlate' in data) || data.assignedVehiclePlate == null || (data.assignedVehiclePlate is string && data.assignedVehiclePlate.size() <= 32))
+        && (!('parcelPhotoDataUrl' in data) || data.parcelPhotoDataUrl == null || (data.parcelPhotoDataUrl is string && data.parcelPhotoDataUrl.size() <= 950000))
+        && (!('deliveryPhotoDataUrl' in data) || data.deliveryPhotoDataUrl == null || (data.deliveryPhotoDataUrl is string && data.deliveryPhotoDataUrl.size() <= 950000))
+        && (!('recipientSignatureDataUrl' in data) || data.recipientSignatureDataUrl == null || (data.recipientSignatureDataUrl is string && data.recipientSignatureDataUrl.size() <= 600000))
+        && (!('internalComments' in data) || data.internalComments == null || (data.internalComments is string && data.internalComments.size() <= 1000))
+        && (!('disputeStatus' in data) || data.disputeStatus == null || (data.disputeStatus in ['', 'aucun', 'ouvert', 'resolu']))
+        && (!('isArchived' in data) || data.isArchived == null || (data.isArchived is bool))
+        && (!('photoCount' in data) || data.photoCount == null || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -451,21 +451,21 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'trackingCode', 'previousStatus', 'newStatus', 'statusLabel', 'agencyId', 'agencyName', 'checkpointName', 'actorUid', 'actorName', 'actorRole', 'vehicleId', 'vehiclePlate', 'scanMethod', 'justification', 'note', 'deviceInfo', 'createdAt'])
         && isValidId(data.id)
         && data.trackingCode is string && data.trackingCode.size() <= 32
-        && (!('previousStatus' in data) || (data.previousStatus is string && data.previousStatus.size() <= 40))
+        && (!('previousStatus' in data) || data.previousStatus == null || (data.previousStatus is string && data.previousStatus.size() <= 40))
         && data.newStatus is string && data.newStatus.size() <= 40
         && data.statusLabel is string && data.statusLabel.size() <= 120
-        && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
-        && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 120))
+        && (!('agencyId' in data) || data.agencyId == null || (data.agencyId is string && data.agencyId.size() <= 64))
+        && (!('agencyName' in data) || data.agencyName == null || (data.agencyName is string && data.agencyName.size() <= 120))
         && data.checkpointName is string && data.checkpointName.size() <= 120
         && isValidId(data.actorUid) && data.actorUid == request.auth.uid
         && data.actorName is string && data.actorName.size() <= 120
         && data.actorRole is string && data.actorRole.size() <= 64
-        && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 64))
-        && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 32))
+        && (!('vehicleId' in data) || data.vehicleId == null || (data.vehicleId is string && data.vehicleId.size() <= 64))
+        && (!('vehiclePlate' in data) || data.vehiclePlate == null || (data.vehiclePlate is string && data.vehiclePlate.size() <= 32))
         && data.scanMethod in ['qr', 'barcode', 'manual', 'admin_override', 'creation']
-        && (!('justification' in data) || (data.justification is string && data.justification.size() <= 500))
-        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
-        && (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 160))
+        && (!('justification' in data) || data.justification == null || (data.justification is string && data.justification.size() <= 500))
+        && (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 500))
+        && (!('deviceInfo' in data) || data.deviceInfo == null || (data.deviceInfo is string && data.deviceInfo.size() <= 160))
         && isValidTimestamp(data.createdAt);
     }
 
@@ -479,14 +479,14 @@ service cloud.firestore {
         && data.destinationCity is string && data.destinationCity.size() <= 80
         && data.currentCheckpoint is string && data.currentCheckpoint.size() <= 120
         && data.corridorProgress is int && data.corridorProgress >= 0 && data.corridorProgress <= 100
-        && (!('parcelCount' in data) || (data.parcelCount is int && data.parcelCount >= 1))
-        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg > 0))
-        && (!('transportMode' in data) || (data.transportMode is string && data.transportMode.size() <= 64))
-        && (!('fragile' in data) || (data.fragile is bool))
-        && (!('recipientInitials' in data) || (data.recipientInitials is string && data.recipientInitials.size() <= 24))
-        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32))
-        && (!('hasDeliveryProof' in data) || (data.hasDeliveryProof is bool))
-        && (!('estimatedArrivalText' in data) || (data.estimatedArrivalText is string && data.estimatedArrivalText.size() <= 120))
+        && (!('parcelCount' in data) || data.parcelCount == null || (data.parcelCount is int && data.parcelCount >= 1))
+        && (!('weightKg' in data) || data.weightKg == null || (data.weightKg is number && data.weightKg > 0))
+        && (!('transportMode' in data) || data.transportMode == null || (data.transportMode is string && data.transportMode.size() <= 64))
+        && (!('fragile' in data) || data.fragile == null || (data.fragile is bool))
+        && (!('recipientInitials' in data) || data.recipientInitials == null || (data.recipientInitials is string && data.recipientInitials.size() <= 24))
+        && (!('paymentStatus' in data) || data.paymentStatus == null || (data.paymentStatus is string && data.paymentStatus.size() <= 32))
+        && (!('hasDeliveryProof' in data) || data.hasDeliveryProof == null || (data.hasDeliveryProof is bool))
+        && (!('estimatedArrivalText' in data) || data.estimatedArrivalText == null || (data.estimatedArrivalText is string && data.estimatedArrivalText.size() <= 120))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -811,7 +811,10 @@ service cloud.firestore {
           && isValidParcelEvent(incoming())
           && incoming().trackingCode == parcelId
           && incoming().createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/parcels/$(parcelId))
+          && (
+            exists(/databases/$(database)/documents/parcels/$(parcelId)) ||
+            existsAfter(/databases/$(database)/documents/parcels/$(parcelId))
+          )
           && (
             isOperationalStaff() ||
             (
@@ -852,7 +855,10 @@ service cloud.firestore {
         && incoming().trackingCode == trackingCode
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
+        && (
+          exists(/databases/$(database)/documents/parcels/$(trackingCode)) ||
+          existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
+        )
         && (
           isOperationalStaff() ||
           (
@@ -873,7 +879,10 @@ service cloud.firestore {
         allow create: if isVerifiedOrPassword() && isValidId(trackingCode) && isValidId(eventId)
           && isValidTrackingPublicEvent(incoming())
           && incoming().createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
+          && (
+            exists(/databases/$(database)/documents/parcels/$(trackingCode)) ||
+            existsAfter(/databases/$(database)/documents/parcels/$(trackingCode))
+          )
           && (
             isOperationalStaff() ||
             (

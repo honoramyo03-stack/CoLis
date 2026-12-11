@@ -1312,46 +1312,190 @@ export async function updateParcelCheckpoint(
     createdAt: serverTimestamp(),
   };
 
+  const buildRepairedPublicDoc = (preservedCreatedAt?: unknown): TrackingPublic => {
+    const originCity =
+      (parcel.originAgencyName || safeAgencyCity)
+        .replace(/^Agence\s+/i, '')
+        .split('—')[0]
+        .trim()
+        .slice(0, 80) || safeAgencyCity;
+    const destinationCity =
+      (parcel.destinationAgencyName || safeAgencyCity)
+        .replace(/^Agence\s+/i, '')
+        .split('—')[0]
+        .trim()
+        .slice(0, 80) || safeAgencyCity;
+    return {
+      trackingCode: parcel.trackingCode,
+      status: newStatus,
+      statusLabel: statusMeta.label.slice(0, 120),
+      originCity,
+      destinationCity,
+      currentCheckpoint: safeAgencyName,
+      corridorProgress: statusMeta.progress,
+      parcelCount: Math.max(1, Math.round(Number(parcel.parcelCount) || 1)),
+      weightKg: Math.max(0.1, Number(parcel.weightKg) || 1),
+      transportMode: parcel.transportMode || 'standard',
+      fragile: Boolean(parcel.fragile),
+      recipientInitials: toInitials(parcel.recipientName || 'Client'),
+      paymentStatus: options.paymentStatus || parcel.paymentStatus || 'non_paye',
+      hasDeliveryProof: Boolean(options.deliveryPhotoDataUrl || parcel.deliveryPhotoDataUrl),
+      estimatedArrivalText:
+        parcel.transportMode === 'express' ? 'Sous 18 à 24 heures' : 'Sous 24 à 48 heures',
+      createdAt: preservedCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+  };
+
+  let publicExists = false;
+  let existingPublicData: Record<string, unknown> | undefined;
+
   try {
+    const parcelRef = doc(db, 'parcels', parcel.trackingCode);
+    const parcelEventRef = doc(db, 'parcels', parcel.trackingCode, 'events', eventId);
     const publicRef = doc(db, 'trackingPublic', parcel.trackingCode);
+    const publicEventRef = doc(db, 'trackingPublic', parcel.trackingCode, 'events', eventId);
+    const logRef = doc(db, 'activityLogs', logId);
+
     const publicSnap = await getDoc(publicRef);
+    publicExists = publicSnap.exists();
+    existingPublicData = publicExists ? (publicSnap.data() as Record<string, unknown>) : undefined;
 
     const batch = writeBatch(db);
-    batch.update(doc(db, 'parcels', parcel.trackingCode), parcelUpdates);
-    batch.set(doc(db, 'parcels', parcel.trackingCode, 'events', eventId), eventDoc);
+    batch.update(parcelRef, parcelUpdates);
+    batch.set(parcelEventRef, eventDoc);
 
-    if (publicSnap.exists()) {
+    if (publicExists) {
       batch.update(publicRef, publicUpdates);
     } else {
-      const originCity = (parcel.originAgencyName || safeAgencyCity).replace(/^Agence\s+/i, '').split('—')[0].trim().slice(0, 80) || safeAgencyCity;
-      const destinationCity = (parcel.destinationAgencyName || safeAgencyCity).replace(/^Agence\s+/i, '').split('—')[0].trim().slice(0, 80) || safeAgencyCity;
-      const repairedPublicDoc: TrackingPublic = {
-        trackingCode: parcel.trackingCode,
-        status: newStatus,
-        statusLabel: statusMeta.label.slice(0, 120),
-        originCity,
-        destinationCity,
-        currentCheckpoint: safeAgencyName,
-        corridorProgress: statusMeta.progress,
-        parcelCount: Math.max(1, Math.round(Number(parcel.parcelCount) || 1)),
-        weightKg: Math.max(0.1, Number(parcel.weightKg) || 1),
-        transportMode: parcel.transportMode || 'standard',
-        fragile: Boolean(parcel.fragile),
-        recipientInitials: toInitials(parcel.recipientName || 'Client'),
-        paymentStatus: options.paymentStatus || parcel.paymentStatus || 'non_paye',
-        hasDeliveryProof: Boolean(options.deliveryPhotoDataUrl || parcel.deliveryPhotoDataUrl),
-        estimatedArrivalText:
-          parcel.transportMode === 'express' ? 'Sous 18 à 24 heures' : 'Sous 24 à 48 heures',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      batch.set(publicRef, repairedPublicDoc);
+      batch.set(publicRef, buildRepairedPublicDoc());
     }
 
-    batch.set(doc(db, 'trackingPublic', parcel.trackingCode, 'events', eventId), publicEventDoc);
-    batch.set(doc(db, 'activityLogs', logId), logDoc);
+    batch.set(publicEventRef, publicEventDoc);
+    batch.set(logRef, logDoc);
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (batchErr) {
+      console.warn('Batch checkpoint update failed, attempting isolated step execution:', batchErr);
+
+      try {
+        await updateDoc(parcelRef, parcelUpdates);
+      } catch (parcelErr) {
+        const allowedKeys = new Set([
+          'trackingCode', 'originAgencyId', 'originAgencyName', 'destinationAgencyId', 'destinationAgencyName',
+          'currentAgencyId', 'currentAgencyName', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone',
+          'deliveryAddress', 'pickupPoint', 'contentDescription', 'parcelCount', 'weightKg', 'dimensions',
+          'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
+          'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
+          'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
+          'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt',
+        ]);
+        const requiredKeys = [
+          'trackingCode', 'originAgencyId', 'originAgencyName', 'destinationAgencyId', 'destinationAgencyName',
+          'senderName', 'senderPhone', 'recipientName', 'recipientPhone', 'contentDescription',
+          'parcelCount', 'weightKg', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod',
+          'paymentStatus', 'status', 'createdByUid', 'createdAt', 'updatedAt',
+        ];
+        const merged = { ...(parcel as unknown as Record<string, unknown>), ...parcelUpdates };
+        const extraKeys = Object.keys(merged).filter((k) => !allowedKeys.has(k));
+        const missingKeys = requiredKeys.filter((k) => !(k in merged));
+        const valueIssues: string[] = [];
+        if (typeof merged.parcelCount !== 'number' || !Number.isInteger(merged.parcelCount) || merged.parcelCount < 1) {
+          valueIssues.push(`parcelCount=${String(merged.parcelCount)}`);
+        }
+        if (typeof merged.weightKg !== 'number' || merged.weightKg <= 0) {
+          valueIssues.push(`weightKg=${String(merged.weightKg)}`);
+        }
+        if (typeof merged.fragile !== 'boolean') {
+          valueIssues.push(`fragile=${typeof merged.fragile}`);
+        }
+        if (typeof merged.priceMGA !== 'number' || merged.priceMGA < 0) {
+          valueIssues.push(`priceMGA=${String(merged.priceMGA)}`);
+        }
+        if (typeof merged.parcelPhotoDataUrl === 'string' && merged.parcelPhotoDataUrl.length > 950000) {
+          valueIssues.push(`parcelPhotoLen=${merged.parcelPhotoDataUrl.length}`);
+        }
+        if (!merged.createdAt || typeof merged.createdAt !== 'object') {
+          valueIssues.push(`createdAt=${typeof merged.createdAt}`);
+        }
+        if (!merged.createdByUid || typeof merged.createdByUid !== 'string') {
+          valueIssues.push(`createdByUid=${String(merged.createdByUid)}`);
+        }
+        const parcelShape = Object.fromEntries(
+          Object.entries(merged).map(([k, v]) => [
+            k,
+            v === null
+              ? 'null'
+              : typeof v === 'string'
+                ? `string(${v.length})`
+                : typeof v,
+          ])
+        );
+        console.error('Parcel update isolated failure:', {
+          trackingCode: parcel.trackingCode,
+          extraKeys,
+          missingKeys,
+          valueIssues,
+          parcelShape,
+          parcelUpdateKeys: Object.keys(parcelUpdates),
+        });
+        const detail = [
+          extraKeys.length ? `extra:[${extraKeys.join(',')}]` : '',
+          missingKeys.length ? `missing:[${missingKeys.join(',')}]` : '',
+          valueIssues.length ? `issues:[${valueIssues.join(',')}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const baseMsg = parcelErr instanceof Error ? parcelErr.message : String(parcelErr);
+        handleFirestoreError(
+          new Error(detail ? `${baseMsg} (${detail})` : baseMsg),
+          OperationType.UPDATE,
+          `parcels/${parcel.trackingCode}`
+        );
+      }
+
+      try {
+        await setDoc(parcelEventRef, eventDoc);
+      } catch (evtErr) {
+        handleFirestoreError(evtErr, OperationType.CREATE, `parcels/${parcel.trackingCode}/events/${eventId}`);
+      }
+
+      try {
+        if (publicExists) {
+          try {
+            await updateDoc(publicRef, publicUpdates);
+          } catch {
+            await setDoc(publicRef, buildRepairedPublicDoc(existingPublicData?.createdAt));
+          }
+        } else {
+          await setDoc(publicRef, buildRepairedPublicDoc());
+        }
+      } catch (pubErr) {
+        console.error('TrackingPublic write isolated failure:', {
+          trackingCode: parcel.trackingCode,
+          publicExists,
+          existingPublicKeys: existingPublicData ? Object.keys(existingPublicData) : [],
+        });
+        handleFirestoreError(pubErr, OperationType.UPDATE, `trackingPublic/${parcel.trackingCode}`);
+      }
+
+      try {
+        await setDoc(publicEventRef, publicEventDoc);
+      } catch (pubEvtErr) {
+        handleFirestoreError(
+          pubEvtErr,
+          OperationType.CREATE,
+          `trackingPublic/${parcel.trackingCode}/events/${eventId}`
+        );
+      }
+
+      try {
+        await setDoc(logRef, logDoc);
+      } catch (logErr) {
+        handleFirestoreError(logErr, OperationType.CREATE, `activityLogs/${logId}`);
+      }
+    }
 
     void recordToVault(
       'parcel_event',
@@ -1386,9 +1530,13 @@ export async function updateParcelCheckpoint(
       newStatus,
       actorRole: safeActorRole,
       scanMethod: options.scanMethod,
+      publicExists,
       parcelUpdateKeys: Object.keys(parcelUpdates),
       publicUpdateKeys: Object.keys(publicUpdates),
     });
+    if (error instanceof Error && error.message.startsWith('{"error":')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, `parcels/${parcel.trackingCode}`);
   }
 }
