@@ -418,6 +418,7 @@ export interface Parcel {
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   receiptNumber?: string;
+  pickupCode?: string;
   status: ParcelStatus;
   assignedAgentUid?: string;
   assignedAgentName?: string;

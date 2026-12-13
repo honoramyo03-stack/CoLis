@@ -2,13 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
+  ClipboardList,
+  Copy,
   FileText,
+  KeyRound,
+  MessageSquare,
   Printer,
   QrCode,
+  RefreshCw,
   Search,
   Truck,
+  Wallet,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { BatchManifestPanel } from '../components/BatchManifestPanel';
 import { AuthChoicePanel } from '../components/LoginModal';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
@@ -48,9 +57,27 @@ import {
   isStaffRole,
   resolveOptionLabel,
 } from '../types/logistics';
+import {
+  buildParcelAlertMessage,
+  buildSmsUrl,
+  buildWhatsAppUrl,
+} from '../utils/clientAlert';
 import { compressImageFile } from '../utils/imageCompress';
 import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
-import { buildParcelTransitRoute, resolveAgentNextAction } from '../utils/transitRoute';
+import {
+  clearFailedOfflineItem,
+  enqueueOfflineCheckpointAction,
+  isLikelyNetworkOfflineError,
+  readOfflineCache,
+  syncOfflineQueue,
+  useOfflineQueueState,
+  writeOfflineCache,
+} from '../utils/offlineQueue';
+import {
+  buildParcelTransitRoute,
+  resolveAgentNextAction,
+  transitPlacesMatch,
+} from '../utils/transitRoute';
 
 export function AgentMobileView() {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, effectiveAgencyId, catalogOptions } = useAuth();
@@ -74,6 +101,12 @@ export function AgentMobileView() {
     events: ParcelEvent[];
   } | null>(null);
 
+  // Mode & Queue Filters & Offline Sync
+  const [agentMode, setAgentMode] = useState<'single' | 'batch'>('single');
+  const [queueFilter, setQueueFilter] = useState<'my_agency' | 'pickup' | 'all'>('my_agency');
+  const { isOnline, pendingItems, pendingCount } = useOfflineQueueState();
+  const [syncingOffline, setSyncingOffline] = useState(false);
+
   // Action sheet state
   const [selectedTransitStopId, setSelectedTransitStopId] = useState('');
   const [customTransitText, setCustomTransitText] = useState('');
@@ -83,18 +116,43 @@ export function AgentMobileView() {
   const [signatureData, setSignatureData] = useState('');
   const [paymentUpdate, setPaymentUpdate] = useState<PaymentStatus | ''>('');
   const [pinInput, setPinInput] = useState('');
+  const [pickupCodeInput, setPickupCodeInput] = useState('');
+  const [bypassPickupCode, setBypassPickupCode] = useState(false);
   const [savingUpdate, setSavingUpdate] = useState(false);
+  const [lastCompletedAlert, setLastCompletedAlert] = useState<{
+    parcel: Parcel;
+    status: ParcelStatus;
+    checkpointCity: string;
+    message: string;
+    queuedOffline?: boolean;
+  } | null>(null);
 
   const todayDateKey = useMemo(() => getTodayDateKey(), []);
   const staffAllowed =
     isStaffRole(effectiveRole, effectivePermissions) &&
     hasPermission(effectiveRole, 'agent_scan', catalogOptions, effectivePermissions);
   const canDeliverParcel = hasPermission(effectiveRole, 'deliver_parcel', catalogOptions, effectivePermissions);
+  const canBypassPickupCode =
+    hasPermission(effectiveRole, 'override_status', catalogOptions, effectivePermissions) ||
+    effectiveRole === 'agency_manager' ||
+    effectiveRole === 'admin' ||
+    effectiveRole === 'super_admin';
 
   const loadOperationalData = async () => {
     if (!firebaseUser || !staffAllowed) return;
     setLoading(true);
     try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const cached = readOfflineCache();
+        if (cached) {
+          setAgencies(cached.agencies);
+          setCheckpoints(cached.checkpoints);
+          setVehicles(cached.vehicles);
+          setParcels(cached.parcels);
+        }
+        return;
+      }
+
       const [ag, cp, vh, px] = await Promise.all([
         fetchAgencies(),
         fetchCheckpoints().catch(() => [] as Checkpoint[]),
@@ -105,13 +163,26 @@ export function AgentMobileView() {
       setCheckpoints(cp);
       setVehicles(vh);
       setParcels(px);
+      writeOfflineCache({ agencies: ag, checkpoints: cp, vehicles: vh, parcels: px });
     } catch (err) {
       console.error('Operational data load error:', err);
-      pushNotification(
-        'Connexion lente ou temporairement indisponible : impossible de charger la liste des colis. Réessayez ou recherchez un code directement.',
-        'warning',
-        true
-      );
+      const cached = readOfflineCache();
+      if (cached) {
+        setAgencies(cached.agencies);
+        setCheckpoints(cached.checkpoints);
+        setVehicles(cached.vehicles);
+        setParcels(cached.parcels);
+        pushNotification(
+          'Réseau indisponible : données chargées depuis le cache hors-ligne.',
+          'info'
+        );
+      } else {
+        pushNotification(
+          'Connexion lente ou temporairement indisponible : impossible de charger la liste des colis. Réessayez ou recherchez un code directement.',
+          'warning',
+          true
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -121,10 +192,141 @@ export function AgentMobileView() {
     void loadOperationalData();
   }, [firebaseUser, effectiveRole, staffAllowed, effectivePermissions]);
 
+  const handleManualOfflineSync = async () => {
+    if (!isOnline) {
+      pushNotification('Toujours hors-ligne. La synchronisation démarrera dès le retour du réseau.', 'warning');
+      return;
+    }
+    setSyncingOffline(true);
+    try {
+      const res = await syncOfflineQueue();
+      if (res.syncedCount > 0) {
+        pushNotification(`${res.syncedCount} pointage(s) hors-ligne synchronisé(s) avec succès.`, 'success');
+        await loadOperationalData();
+      } else if (res.failedCount > 0) {
+        pushNotification(
+          `${res.failedCount} pointage(s) n'ont pas pu être synchronisés. Vérifiez les détails ci-dessous.`,
+          'warning'
+        );
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOnline || pendingCount === 0 || !firebaseUser || !staffAllowed) return;
+    let active = true;
+    void syncOfflineQueue().then((res) => {
+      if (!active) return;
+      if (res.syncedCount > 0) {
+        pushNotification(
+          `Réseau rétabli : ${res.syncedCount} pointage(s) hors-ligne synchronisé(s).`,
+          'success'
+        );
+        void loadOperationalData();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOnline, pendingCount, firebaseUser, staffAllowed]);
+
   const currentAgency = useMemo(
     () => agencies.find((a) => a.id === effectiveAgencyId) || agencies[0],
     [agencies, effectiveAgencyId]
   );
+
+  const isParcelInAgencyScope = (p: Parcel, agency?: Agency): boolean => {
+    if (!agency) return true;
+    const isClosed = p.status === 'livre' || p.status === 'annule';
+    if (
+      p.originAgencyId === agency.id &&
+      (p.status === 'enregistre' || p.status === 'en_attente_depart')
+    ) {
+      return true;
+    }
+    if (!isClosed && (p.destinationAgencyId === agency.id || p.currentAgencyId === agency.id)) {
+      return true;
+    }
+    if (
+      !isClosed &&
+      (transitPlacesMatch(p.currentAgencyName, agency.city) ||
+        transitPlacesMatch(p.destinationAgencyName, agency.city))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const agencyQueueCounts = useMemo(() => {
+    const active = parcels.filter((p) => !p.isArchived);
+    const myAgency = active.filter((p) => isParcelInAgencyScope(p, currentAgency));
+    const pickup = active.filter(
+      (p) =>
+        (p.status === 'arrive_agence' || p.status === 'en_livraison') &&
+        (!currentAgency ||
+          p.destinationAgencyId === currentAgency.id ||
+          p.currentAgencyId === currentAgency.id ||
+          transitPlacesMatch(p.destinationAgencyName, currentAgency.city) ||
+          transitPlacesMatch(p.currentAgencyName, currentAgency.city))
+    );
+    return {
+      myAgencyCount: myAgency.length,
+      pickupCount: pickup.length,
+      allCount: active.length,
+    };
+  }, [parcels, currentAgency]);
+
+  const displayedQueueParcels = useMemo(() => {
+    const active = parcels.filter((p) => !p.isArchived);
+    if (queueFilter === 'my_agency') {
+      return active.filter((p) => isParcelInAgencyScope(p, currentAgency));
+    }
+    if (queueFilter === 'pickup') {
+      return active.filter(
+        (p) =>
+          (p.status === 'arrive_agence' || p.status === 'en_livraison') &&
+          (!currentAgency ||
+            p.destinationAgencyId === currentAgency.id ||
+            p.currentAgencyId === currentAgency.id ||
+            transitPlacesMatch(p.destinationAgencyName, currentAgency.city) ||
+            transitPlacesMatch(p.currentAgencyName, currentAgency.city))
+      );
+    }
+    return active;
+  }, [parcels, queueFilter, currentAgency]);
+
+  const todayCashSummary = useMemo(() => {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const scoped = parcels.filter((p) => {
+      if (p.isArchived || p.status === 'annule') return false;
+      const inAgency =
+        !currentAgency ||
+        p.originAgencyId === currentAgency.id ||
+        p.destinationAgencyId === currentAgency.id ||
+        p.currentAgencyId === currentAgency.id;
+      if (!inAgency) return false;
+      const ts = p.createdAt as { toDate?: () => Date } | undefined;
+      const createdIso = ts?.toDate ? ts.toDate().toISOString().slice(0, 10) : '';
+      return createdIso === todayPrefix || p.trackingCode.startsWith(todayDateKey);
+    });
+
+    let paidCount = 0;
+    let paidMGA = 0;
+    let toCollectCount = 0;
+    let toCollectMGA = 0;
+    for (const p of scoped) {
+      if (p.paymentStatus === 'paye') {
+        paidCount += 1;
+        paidMGA += p.priceMGA || 0;
+      } else {
+        toCollectCount += 1;
+        toCollectMGA += p.priceMGA || 0;
+      }
+    }
+    return { paidCount, paidMGA, toCollectCount, toCollectMGA, totalCount: scoped.length };
+  }, [parcels, currentAgency, todayDateKey]);
 
   const transitRoute = useMemo(() => {
     if (!activeParcel) return null;
@@ -160,9 +362,20 @@ export function AgentMobileView() {
     const clean = rawCode.trim().toUpperCase();
     if (!clean) return;
     setScanMethod(method);
-    const localMatch = parcels.find((p) => p.trackingCode === clean);
-    const found = localMatch || (await fetchParcelByCode(clean));
+    let found = parcels.find((p) => p.trackingCode === clean) || null;
+    if (!found && isOnline) {
+      try {
+        found = await fetchParcelByCode(clean);
+      } catch {
+        found = null;
+      }
+    }
+    if (!found) {
+      found = readOfflineCache()?.parcels.find((p) => p.trackingCode === clean) || null;
+    }
+
     if (found) {
+      setAgentMode('single');
       setActiveParcel(found);
       setActiveEvents([]);
       const initialRoute = buildParcelTransitRoute(found, agencies, checkpoints, []);
@@ -174,17 +387,21 @@ export function AgentMobileView() {
       setSignatureData('');
       setActionNote('');
       setPinInput('');
+      setPickupCodeInput('');
+      setBypassPickupCode(false);
       if (options?.syncHistory !== false) {
         navigateWithHistory({ params: { parcel: found.trackingCode } });
       }
       pushNotification(`Colis ${found.trackingCode} prêt pour pointage.`, 'info');
-      void fetchParcelEvents(found.trackingCode)
-        .then((evts) => {
-          if (activeParcelCodeRef.current === found.trackingCode) {
-            setActiveEvents(evts);
-          }
-        })
-        .catch(() => undefined);
+      if (isOnline) {
+        void fetchParcelEvents(found.trackingCode)
+          .then((evts) => {
+            if (activeParcelCodeRef.current === found!.trackingCode) {
+              setActiveEvents(evts);
+            }
+          })
+          .catch(() => undefined);
+      }
     } else {
       setActiveParcel(null);
       setActiveEvents([]);
@@ -261,31 +478,102 @@ export function AgentMobileView() {
       pushNotification('Code PIN agent incorrect ou manquant pour confirmer la livraison finale.', 'warning', true);
       return;
     }
+    if (
+      targetStatus === 'livre' &&
+      activeParcel.pickupCode &&
+      !bypassPickupCode &&
+      pickupCodeInput.trim() !== activeParcel.pickupCode.trim()
+    ) {
+      pushNotification(
+        'Code secret de retrait destinataire incorrect ou manquant. Demandez le code à 4 chiffres au client.',
+        'warning',
+        true
+      );
+      return;
+    }
 
     setSavingUpdate(true);
     const veh = vehicles.find((v) => v.id === selectedVehicleId);
     const chosenPoint = resolvedTransit.target;
+    const actorPayload = {
+      uid: firebaseUser.uid,
+      displayName: profile?.displayName || firebaseUser.displayName || 'Agent',
+      role: effectiveRole,
+      deviceInfo: profile?.lastDevice || 'Agent Mobile',
+    };
+    const updateOpts = {
+      scanMethod,
+      note: actionNote || fallbackNote || PARCEL_STATUS_META[targetStatus].label,
+      vehicleId: veh?.id ?? activeParcel.assignedVehicleId,
+      vehiclePlate: veh?.plateNumber ?? activeParcel.assignedVehiclePlate,
+      deliveryPhotoDataUrl: deliveryPhoto || undefined,
+      recipientSignatureDataUrl: signatureData || undefined,
+      paymentStatus: paymentUpdate || undefined,
+    };
+    const updatedParcelSnapshot: Parcel = {
+      ...activeParcel,
+      status: targetStatus,
+      currentAgencyId: chosenPoint.id,
+      currentAgencyName: chosenPoint.name,
+      paymentStatus: (paymentUpdate || activeParcel.paymentStatus) as PaymentStatus,
+    };
+
+    const queueLocally = () => {
+      enqueueOfflineCheckpointAction({
+        parcel: activeParcel,
+        newStatus: targetStatus,
+        agency: { id: chosenPoint.id, name: chosenPoint.name, city: chosenPoint.city },
+        actor: actorPayload,
+        options: updateOpts,
+      });
+      setParcels((prev) =>
+        prev.map((p) => (p.trackingCode === activeParcel.trackingCode ? updatedParcelSnapshot : p))
+      );
+      setLastCompletedAlert({
+        parcel: updatedParcelSnapshot,
+        status: targetStatus,
+        checkpointCity: chosenPoint.city,
+        message: buildParcelAlertMessage({
+          parcel: updatedParcelSnapshot,
+          status: targetStatus,
+          checkpointCity: chosenPoint.city,
+        }),
+        queuedOffline: true,
+      });
+      pushNotification(
+        `Mode hors-ligne : pointage ${activeParcel.trackingCode} enregistré localement et prêt à synchroniser.`,
+        'info'
+      );
+      setActiveParcel(null);
+      setActiveEvents([]);
+      setCodeQuery('');
+      navigateWithHistory({ params: {}, replace: true });
+    };
+
     try {
+      if (!isOnline) {
+        queueLocally();
+        return;
+      }
+
       await updateParcelCheckpoint(
         activeParcel,
         targetStatus,
         { id: chosenPoint.id, name: chosenPoint.name, city: chosenPoint.city },
-        {
-          uid: firebaseUser.uid,
-          displayName: profile?.displayName || firebaseUser.displayName || 'Agent',
-          role: effectiveRole,
-          deviceInfo: profile?.lastDevice || 'Agent Mobile',
-        },
-        {
-          scanMethod,
-          note: actionNote || fallbackNote || PARCEL_STATUS_META[targetStatus].label,
-          vehicleId: veh?.id ?? activeParcel.assignedVehicleId,
-          vehiclePlate: veh?.plateNumber ?? activeParcel.assignedVehiclePlate,
-          deliveryPhotoDataUrl: deliveryPhoto || undefined,
-          recipientSignatureDataUrl: signatureData || undefined,
-          paymentStatus: paymentUpdate || undefined,
-        }
+        actorPayload,
+        updateOpts
       );
+      setLastCompletedAlert({
+        parcel: updatedParcelSnapshot,
+        status: targetStatus,
+        checkpointCity: chosenPoint.city,
+        message: buildParcelAlertMessage({
+          parcel: updatedParcelSnapshot,
+          status: targetStatus,
+          checkpointCity: chosenPoint.city,
+        }),
+        queuedOffline: false,
+      });
       pushNotification(
         `Colis ${activeParcel.trackingCode} mis à jour (${chosenPoint.city}) : ${PARCEL_STATUS_META[targetStatus].shortLabel}`,
         'success'
@@ -296,6 +584,10 @@ export function AgentMobileView() {
       navigateWithHistory({ params: {}, replace: true });
       await loadOperationalData();
     } catch (err) {
+      if (isLikelyNetworkOfflineError(err)) {
+        queueLocally();
+        return;
+      }
       console.error('Checkpoint update error:', err);
       let detailHint = '';
       if (err instanceof Error) {
@@ -373,287 +665,593 @@ export function AgentMobileView() {
           </p>
         </div>
 
-        {/* Primary Mobile Scan Trigger + Search */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          <button
-            type="button"
-            onClick={() => setScannerOpen(true)}
-            className="lg:col-span-5 flex items-center justify-center gap-3 py-4 px-5 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-base font-bold rounded-2xl transition-all min-h-[56px]"
-          >
-            <QrCode className="w-6 h-6" />
-            SCANNER UN COLIS
-          </button>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleLookup(codeQuery, 'manual');
-            }}
-            className="lg:col-span-7 flex gap-2"
-          >
-            <div className="relative flex-1">
-              <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={codeQuery}
-                onChange={(e) => setCodeQuery(e.target.value)}
-                placeholder={`Ou saisir le code (ex. ${todayDateKey}-0001)`}
-                className="w-full pl-11 pr-3 py-3 text-sm font-mono bg-slate-50 border border-slate-300 rounded-2xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white min-h-[56px]"
-              />
-            </div>
+        {/* Mode Switcher + Offline Sync Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
             <button
-              type="submit"
-              className="px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-2xl min-h-[56px] whitespace-nowrap shrink-0"
+              type="button"
+              onClick={() => setAgentMode('single')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[38px] ${
+                agentMode === 'single'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Rechercher
+              <QrCode className="w-3.5 h-3.5" />
+              Pointage unitaire
             </button>
-          </form>
-        </div>
+            <button
+              type="button"
+              onClick={() => setAgentMode('batch')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[38px] ${
+                agentMode === 'batch'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Chargement en lot (Manifeste)
+            </button>
+          </div>
 
-        {/* Daily KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-          <div className="p-3 bg-slate-50 rounded-xl">
-            <div className="text-xs text-slate-500">Colis actifs</div>
-            <div className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-0.5">{stats.total}</div>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl">
-            <div className="text-xs text-slate-500">En attente</div>
-            <div className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-0.5">{stats.pending}</div>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl">
-            <div className="text-xs text-slate-500">En transit</div>
-            <div className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-0.5">{stats.inTransit}</div>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl">
-            <div className="text-xs text-slate-500">Livrés</div>
-            <div className="text-2xl font-bold font-mono text-emerald-700 tabular-nums mt-0.5">{stats.delivered}</div>
-          </div>
-        </div>
-      </section>
-
-      {/* 10-Second Scan Action Sheet */}
-      {activeParcel && (
-        <section className="bg-white border-2 border-emerald-700 rounded-2xl p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-4">
-            <div>
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <span className="font-mono font-bold text-base text-slate-900">{activeParcel.trackingCode}</span>
-                <span aria-hidden="true">·</span>
-                <span>Scan {scanMethod.toUpperCase()}</span>
-              </div>
-              <div className="text-sm font-semibold text-slate-800 mt-1">
-                {activeParcel.originAgencyName} → {activeParcel.destinationAgencyName}
-              </div>
-              <div className="text-xs text-slate-600 mt-1">
-                {activeParcel.contentDescription} · {activeParcel.weightKg} kg · Dest. {activeParcel.recipientName} ({activeParcel.recipientPhone})
-              </div>
-              <div className="text-xs font-medium text-slate-700 mt-1 tabular-nums">
-                Statut actuel : {PARCEL_STATUS_META[activeParcel.status].label} · Paiement : {PAYMENT_STATUS_LABELS[activeParcel.paymentStatus]} ({formatMGA(activeParcel.priceMGA)})
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 self-start">
-              <button
-                type="button"
-                onClick={() => void handleOpenMovementsPdf(activeParcel)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl min-h-[40px]"
+          {(!isOnline || pendingCount > 0) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${
+                  isOnline ? 'bg-amber-50 text-amber-900 border border-amber-200' : 'bg-slate-900 text-white'
+                }`}
               >
-                <FileText className="w-4 h-4" />
-                Mouvements PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => setLabelParcel(activeParcel)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl min-h-[40px]"
-              >
-                <Printer className="w-4 h-4" />
-                Étiquette QR
-              </button>
-            </div>
-          </div>
-
-          {activeParcel.status === 'livre' || activeParcel.status === 'annule' ? (
-            <div className="p-4 bg-slate-50 rounded-xl text-sm text-slate-700">
-              Ce colis est clôturé ({PARCEL_STATUS_META[activeParcel.status].label}). Seul un administrateur peut modifier un statut final avec justification.
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {transitRoute && (
-                <TransitPointSelector
-                  stops={transitRoute.stops}
-                  selectedStopId={selectedTransitStopId}
-                  customPointText={customTransitText}
-                  onSelectStopId={setSelectedTransitStopId}
-                  onChangeCustomPointText={setCustomTransitText}
-                  disabled={savingUpdate}
-                />
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Véhicule associé</label>
-                  <AdaptiveChoiceField
-                    ariaLabel="Véhicule associé"
-                    value={selectedVehicleId}
-                    onChange={setSelectedVehicleId}
-                    options={[
-                      { value: '', label: 'Aucun véhicule modifié' },
-                      ...vehicles
-                        .filter((v) => v.isActive !== false || v.id === selectedVehicleId)
-                        .map((v) => ({
-                          value: v.id,
-                          label: `${v.plateNumber} — ${v.driverName || v.type}`,
-                        })),
-                    ]}
-                    selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Statut paiement</label>
-                  <AdaptiveChoiceField
-                    ariaLabel="Statut paiement"
-                    value={paymentUpdate}
-                    onChange={(v) => setPaymentUpdate(v as PaymentStatus)}
-                    options={Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => ({
-                      value: k,
-                      label: lbl,
-                    }))}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Note de pointage (optionnel)</label>
-                <input
-                  type="text"
-                  maxLength={300}
-                  value={actionNote}
-                  onChange={(e) => setActionNote(e.target.value)}
-                  placeholder="Ex. Chargé dans fourgon, transbordement Bac Soanierana..."
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl min-h-[44px]"
-                />
-              </div>
-
-              {dynamicNextStep?.nextStatus === 'livre' && (
-                canDeliverParcel ? (
-                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
-                    <div className="text-xs font-bold text-slate-900">Preuve de livraison finale</div>
-                    <div>
-                      <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer hover:bg-slate-100 min-h-[44px]">
-                        <Camera className="w-4 h-4 text-emerald-700" />
-                        {deliveryPhoto ? 'Photo ajoutée (remplacer)' : 'Prendre / joindre photo de livraison'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          onChange={(e) => void handleDeliveryPhotoUpload(e)}
-                          className="hidden"
-                        />
-                      </label>
-                      {deliveryPhoto && (
-                        <img
-                          src={deliveryPhoto}
-                          alt="Preuve de livraison"
-                          className="mt-2 h-24 rounded-lg border border-slate-200 object-cover"
-                        />
-                      )}
-                    </div>
-                    <SignaturePad onChange={setSignatureData} />
-                    {profile?.pinCode && (
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN Agent (validation sensible)</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={8}
-                          value={pinInput}
-                          onChange={(e) => setPinInput(e.target.value)}
-                          placeholder="PIN"
-                          className="w-36 px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl min-h-[44px]"
-                        />
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                    La confirmation de livraison finale est réservée aux agents disposant de cette responsabilité.
-                  </div>
-                )
-              )}
-
-              {/* Primary 1-Tap Action + Quick Incident Buttons */}
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                {dynamicNextStep && (dynamicNextStep.nextStatus !== 'livre' || canDeliverParcel) && (
-                  <button
-                    type="button"
-                    disabled={savingUpdate || Boolean(resolvedTransit.error)}
-                    onClick={() => void handleStatusUpdate(dynamicNextStep.nextStatus, dynamicNextStep.defaultNote)}
-                    className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl min-h-[48px]"
-                  >
-                    <Truck className="w-4 h-4" />
-                    {savingUpdate ? 'Validation...' : dynamicNextStep.label}
-                  </button>
-                )}
+                <WifiOff className="w-3.5 h-3.5" />
+                {isOnline
+                  ? `${pendingCount} pointage(s) en attente de synchro`
+                  : `Mode hors-ligne · ${pendingCount} en file locale`}
+              </span>
+              {isOnline && pendingCount > 0 && (
                 <button
                   type="button"
-                  disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
-                  onClick={() => void handleStatusUpdate('en_retard')}
-                  className="py-3 px-4 bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
+                  disabled={syncingOffline}
+                  onClick={() => void handleManualOfflineSync()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[34px]"
                 >
-                  Signaler retard
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingOffline ? 'animate-spin' : ''}`} />
+                  Synchroniser maintenant
                 </button>
-                <button
-                  type="button"
-                  disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
-                  onClick={() => void handleStatusUpdate('signale_perdu')}
-                  className="py-3 px-4 bg-rose-50 border border-rose-300 text-rose-900 hover:bg-rose-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
-                >
-                  Signaler incident
-                </button>
-              </div>
+              )}
             </div>
           )}
+        </div>
+
+        {pendingItems.some((item) => Boolean(item.lastError)) && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs text-rose-900">
+            <div className="font-semibold">Actions locales en erreur lors de la synchronisation :</div>
+            {pendingItems
+              .filter((item) => Boolean(item.lastError))
+              .map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-rose-200">
+                  <span className="truncate">
+                    <span className="font-mono font-bold">{item.parcel.trackingCode}</span> — {item.lastError}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => clearFailedOfflineItem(item.id)}
+                    className="text-rose-700 font-semibold hover:underline shrink-0"
+                  >
+                    Ignorer
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+
+        {agentMode === 'single' && (
+          <>
+            {/* Primary Mobile Scan Trigger + Search */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="lg:col-span-5 flex items-center justify-center gap-3 py-4 px-5 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-base font-bold rounded-2xl transition-all min-h-[56px]"
+              >
+                <QrCode className="w-6 h-6" />
+                SCANNER UN COLIS
+              </button>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleLookup(codeQuery, 'manual');
+                }}
+                className="lg:col-span-7 flex gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={codeQuery}
+                    onChange={(e) => setCodeQuery(e.target.value)}
+                    placeholder={`Ou saisir le code (ex. ${todayDateKey}-0001)`}
+                    className="w-full pl-11 pr-3 py-3 text-sm font-mono bg-slate-50 border border-slate-300 rounded-2xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white min-h-[56px]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-2xl min-h-[56px] whitespace-nowrap shrink-0"
+                >
+                  Rechercher
+                </button>
+              </form>
+            </div>
+
+            {/* Daily KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <div className="text-xs text-slate-500">Colis actifs</div>
+                <div className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-0.5">{stats.total}</div>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <div className="text-xs text-slate-500">En attente</div>
+                <div className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-0.5">{stats.pending}</div>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <div className="text-xs text-slate-500">En transit</div>
+                <div className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-0.5">{stats.inTransit}</div>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <div className="text-xs text-slate-500">Livrés</div>
+                <div className="text-2xl font-bold font-mono text-emerald-700 tabular-nums mt-0.5">{stats.delivered}</div>
+              </div>
+            </div>
+
+            {/* Compact Daily Agency Cash Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs">
+              <div className="flex items-center gap-2 font-bold text-emerald-950">
+                <Wallet className="w-4 h-4 text-emerald-700" />
+                Ma caisse du jour ({currentAgency?.city || 'Réseau'}) · {todayCashSummary.totalCount} colis
+              </div>
+              <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                <span className="text-emerald-800 font-semibold">
+                  Encaissé ({todayCashSummary.paidCount}) : {formatMGA(todayCashSummary.paidMGA)}
+                </span>
+                <span className="text-amber-800 font-semibold">
+                  À percevoir ({todayCashSummary.toCollectCount}) : {formatMGA(todayCashSummary.toCollectMGA)}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* 1-Click Client Alert Banner After Checkpoint Update */}
+      {lastCompletedAlert && (
+        <section className="bg-emerald-50 border-2 border-emerald-600 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-emerald-950">
+                Pointage validé : {lastCompletedAlert.parcel.trackingCode} →{' '}
+                {PARCEL_STATUS_META[lastCompletedAlert.status].shortLabel} ({lastCompletedAlert.checkpointCity})
+              </div>
+              <p className="text-xs text-emerald-900 mt-0.5">
+                Prévenez le destinataire ou l&apos;expéditeur en un clic
+                {lastCompletedAlert.queuedOffline ? ' (action enregistrée hors-ligne)' : ''}.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastCompletedAlert(null)}
+              className="p-1.5 text-emerald-800 hover:bg-emerald-100 rounded-lg"
+              aria-label="Fermer l'alerte client"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {buildWhatsAppUrl(lastCompletedAlert.parcel.recipientPhone, lastCompletedAlert.message) && (
+              <a
+                href={buildWhatsAppUrl(lastCompletedAlert.parcel.recipientPhone, lastCompletedAlert.message) || '#'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                WhatsApp Destinataire
+              </a>
+            )}
+            {buildSmsUrl(lastCompletedAlert.parcel.recipientPhone, lastCompletedAlert.message) && (
+              <a
+                href={buildSmsUrl(lastCompletedAlert.parcel.recipientPhone, lastCompletedAlert.message) || '#'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-950 text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                SMS Destinataire
+              </a>
+            )}
+            {buildWhatsAppUrl(lastCompletedAlert.parcel.senderPhone, lastCompletedAlert.message) && (
+              <a
+                href={buildWhatsAppUrl(lastCompletedAlert.parcel.senderPhone, lastCompletedAlert.message) || '#'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-950 text-xs font-semibold rounded-xl min-h-[40px]"
+              >
+                WhatsApp Expéditeur
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(lastCompletedAlert.message);
+                pushNotification('Message client copié dans le presse-papiers.', 'success');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium rounded-xl min-h-[40px]"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copier message
+            </button>
+          </div>
         </section>
       )}
 
-      {/* Agency Parcel Queue (1-tap selection) */}
-      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">File opérationnelle récente</h2>
-          <span className="text-xs text-slate-500 tabular-nums">{parcels.length} colis</span>
-        </div>
-        {loading ? (
-          <div className="p-6 text-sm text-slate-500">Chargement des colis...</div>
-        ) : parcels.length === 0 ? (
-          <div className="p-6 text-sm text-slate-500">Aucun colis enregistré pour l&apos;instant.</div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {parcels.slice(0, 20).map((p) => {
-              const meta = PARCEL_STATUS_META[p.status];
-              return (
-                <button
-                  key={p.trackingCode}
-                  type="button"
-                  onClick={() => void handleLookup(p.trackingCode, 'manual')}
-                  className="w-full text-left px-5 py-3.5 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 min-h-[56px]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono font-bold text-sm text-slate-900">{p.trackingCode}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate">{p.originAgencyName} → {p.destinationAgencyName}</span>
+      {agentMode === 'batch' ? (
+        <BatchManifestPanel
+          agencies={agencies}
+          checkpoints={checkpoints}
+          vehicles={vehicles}
+          parcels={parcels}
+          currentAgency={currentAgency}
+          actor={{
+            uid: firebaseUser.uid,
+            displayName: profile?.displayName || firebaseUser.displayName || 'Agent',
+            role: effectiveRole,
+            deviceInfo: profile?.lastDevice || 'Agent Mobile',
+          }}
+          isOnline={isOnline}
+          onNotify={(msg, tone = 'info') => pushNotification(msg, tone)}
+          onCompleted={loadOperationalData}
+        />
+      ) : (
+        <>
+          {/* 10-Second Scan Action Sheet */}
+          {activeParcel && (
+            <section className="bg-white border-2 border-emerald-700 rounded-2xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono font-bold text-base text-slate-900">{activeParcel.trackingCode}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Scan {scanMethod.toUpperCase()}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-slate-800 mt-1">
+                    {activeParcel.originAgencyName} → {activeParcel.destinationAgencyName}
+                  </div>
+                  <div className="text-xs text-slate-600 mt-1">
+                    {activeParcel.contentDescription} · {activeParcel.weightKg} kg · Dest. {activeParcel.recipientName} ({activeParcel.recipientPhone})
+                  </div>
+                  <div className="text-xs font-medium text-slate-700 mt-1 tabular-nums">
+                    Statut actuel : {PARCEL_STATUS_META[activeParcel.status].label} · Paiement : {PAYMENT_STATUS_LABELS[activeParcel.paymentStatus]} ({formatMGA(activeParcel.priceMGA)})
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 self-start">
+                  {(() => {
+                    const quickMsg = buildParcelAlertMessage({
+                      parcel: activeParcel,
+                      status: activeParcel.status,
+                      checkpointCity: currentAgency?.city || activeParcel.currentAgencyName || activeParcel.originAgencyName,
+                    });
+                    const waHref = buildWhatsAppUrl(activeParcel.recipientPhone, quickMsg);
+                    const smsHref = buildSmsUrl(activeParcel.recipientPhone, quickMsg);
+                    return (
+                      <>
+                        {waHref && (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-xl min-h-[40px]"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            WhatsApp Dest.
+                          </a>
+                        )}
+                        {smsHref && (
+                          <a
+                            href={smsHref}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl min-h-[40px]"
+                          >
+                            SMS
+                          </a>
+                        )}
+                      </>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenMovementsPdf(activeParcel)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl min-h-[40px]"
+                  >
+                    <FileText className="w-4 h-4" />
+                    Mouvements PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLabelParcel(activeParcel)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl min-h-[40px]"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Étiquette QR
+                  </button>
+                </div>
+              </div>
+
+              {activeParcel.status === 'livre' || activeParcel.status === 'annule' ? (
+                <div className="p-4 bg-slate-50 rounded-xl text-sm text-slate-700">
+                  Ce colis est clôturé ({PARCEL_STATUS_META[activeParcel.status].label}). Seul un administrateur peut modifier un statut final avec justification.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {transitRoute && (
+                    <TransitPointSelector
+                      stops={transitRoute.stops}
+                      selectedStopId={selectedTransitStopId}
+                      customPointText={customTransitText}
+                      onSelectStopId={setSelectedTransitStopId}
+                      onChangeCustomPointText={setCustomTransitText}
+                      disabled={savingUpdate}
+                    />
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">Véhicule associé</label>
+                      <AdaptiveChoiceField
+                        ariaLabel="Véhicule associé"
+                        value={selectedVehicleId}
+                        onChange={setSelectedVehicleId}
+                        options={[
+                          { value: '', label: 'Aucun véhicule modifié' },
+                          ...vehicles
+                            .filter((v) => v.isActive !== false || v.id === selectedVehicleId)
+                            .map((v) => ({
+                              value: v.id,
+                              label: `${v.plateNumber} — ${v.driverName || v.type}`,
+                            })),
+                        ]}
+                        selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl min-h-[44px]"
+                      />
                     </div>
-                    <div className="text-xs text-slate-600 truncate mt-0.5">
-                      {p.recipientName} · {meta.label}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">Statut paiement</label>
+                      <AdaptiveChoiceField
+                        ariaLabel="Statut paiement"
+                        value={paymentUpdate}
+                        onChange={(v) => setPaymentUpdate(v as PaymentStatus)}
+                        options={Object.entries(PAYMENT_STATUS_LABELS).map(([k, lbl]) => ({
+                          value: k,
+                          label: lbl,
+                        }))}
+                      />
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-emerald-700 shrink-0">Ouvrir</span>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Note de pointage (optionnel)</label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={actionNote}
+                      onChange={(e) => setActionNote(e.target.value)}
+                      placeholder="Ex. Chargé dans fourgon, transbordement Bac Soanierana..."
+                      className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl min-h-[44px]"
+                    />
+                  </div>
+
+                  {dynamicNextStep?.nextStatus === 'livre' && (
+                    canDeliverParcel ? (
+                      <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+                        <div className="text-xs font-bold text-slate-900">Preuve de livraison finale</div>
+                        {activeParcel.pickupCode && (
+                          <div className="p-3 bg-white border border-emerald-300 rounded-xl space-y-2">
+                            <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                              <KeyRound className="w-4 h-4 text-emerald-700" />
+                              Code secret de retrait du destinataire (4 chiffres)
+                            </label>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={8}
+                                disabled={bypassPickupCode}
+                                value={pickupCodeInput}
+                                onChange={(e) => setPickupCodeInput(e.target.value)}
+                                placeholder="Ex. 4829"
+                                className="w-40 px-3 py-2 text-sm font-mono font-bold tracking-widest border border-slate-300 rounded-xl min-h-[44px] disabled:bg-slate-100"
+                              />
+                              {canBypassPickupCode && (
+                                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={bypassPickupCode}
+                                    onChange={(e) => setBypassPickupCode(e.target.checked)}
+                                    className="accent-emerald-700"
+                                  />
+                                  Contournement autorisé (responsable)
+                                </label>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                        <div>
+                          <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer hover:bg-slate-100 min-h-[44px]">
+                            <Camera className="w-4 h-4 text-emerald-700" />
+                            {deliveryPhoto ? 'Photo ajoutée (remplacer)' : 'Prendre / joindre photo de livraison'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) => void handleDeliveryPhotoUpload(e)}
+                              className="hidden"
+                            />
+                          </label>
+                          {deliveryPhoto && (
+                            <img
+                              src={deliveryPhoto}
+                              alt="Preuve de livraison"
+                              className="mt-2 h-24 rounded-lg border border-slate-200 object-cover"
+                            />
+                          )}
+                        </div>
+                        <SignaturePad onChange={setSignatureData} />
+                        {profile?.pinCode && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">Code PIN Agent (validation sensible)</label>
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={8}
+                              value={pinInput}
+                              onChange={(e) => setPinInput(e.target.value)}
+                              placeholder="PIN"
+                              className="w-36 px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl min-h-[44px]"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                        La confirmation de livraison finale est réservée aux agents disposant de cette responsabilité.
+                      </div>
+                    )
+                  )}
+
+                  {/* Primary 1-Tap Action + Quick Incident Buttons */}
+                  <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                    {dynamicNextStep && (dynamicNextStep.nextStatus !== 'livre' || canDeliverParcel) && (
+                      <button
+                        type="button"
+                        disabled={savingUpdate || Boolean(resolvedTransit.error)}
+                        onClick={() => void handleStatusUpdate(dynamicNextStep.nextStatus, dynamicNextStep.defaultNote)}
+                        className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl min-h-[48px]"
+                      >
+                        <Truck className="w-4 h-4" />
+                        {savingUpdate ? 'Validation...' : dynamicNextStep.label}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
+                      onClick={() => void handleStatusUpdate('en_retard')}
+                      className="py-3 px-4 bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
+                    >
+                      Signaler retard
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
+                      onClick={() => void handleStatusUpdate('signale_perdu')}
+                      className="py-3 px-4 bg-rose-50 border border-rose-300 text-rose-900 hover:bg-rose-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
+                    >
+                      Signaler incident
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Agency Parcel Queue (1-tap selection with agency filtering) */}
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">File opérationnelle</h2>
+                <p className="text-xs text-slate-500">
+                  {queueFilter === 'my_agency'
+                    ? `Colis rattachés à ${currentAgency?.city || 'votre agence'}`
+                    : queueFilter === 'pickup'
+                    ? 'Colis prêts au retrait ou en cours de livraison'
+                    : 'Tous les colis actifs du corridor'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setQueueFilter('my_agency')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    queueFilter === 'my_agency'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Mon agence ({agencyQueueCounts.myAgencyCount})
                 </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                <button
+                  type="button"
+                  onClick={() => setQueueFilter('pickup')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    queueFilter === 'pickup'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  À livrer / Retrait ({agencyQueueCounts.pickupCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueueFilter('all')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    queueFilter === 'all'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tout le réseau ({agencyQueueCounts.allCount})
+                </button>
+              </div>
+            </div>
+            {loading ? (
+              <div className="p-6 text-sm text-slate-500">Chargement des colis...</div>
+            ) : displayedQueueParcels.length === 0 ? (
+              <div className="p-6 text-sm text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                <span>Aucun colis dans ce filtre pour l&apos;instant.</span>
+                {queueFilter !== 'all' && agencyQueueCounts.allCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueFilter('all')}
+                    className="text-xs font-semibold text-emerald-700 hover:underline"
+                  >
+                    Voir tout le réseau ({agencyQueueCounts.allCount})
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {displayedQueueParcels.slice(0, 30).map((p) => {
+                  const meta = PARCEL_STATUS_META[p.status];
+                  return (
+                    <button
+                      key={p.trackingCode}
+                      type="button"
+                      onClick={() => void handleLookup(p.trackingCode, 'manual')}
+                      className="w-full text-left px-5 py-3.5 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 min-h-[56px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-bold text-sm text-slate-900">{p.trackingCode}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{p.originAgencyName} → {p.destinationAgencyName}</span>
+                        </div>
+                        <div className="text-xs text-slate-600 truncate mt-0.5">
+                          {p.recipientName} · {meta.label}
+                          {p.paymentStatus !== 'paye' ? ` · ${PAYMENT_STATUS_LABELS[p.paymentStatus]}` : ''}
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-emerald-700 shrink-0">Ouvrir</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
 
       {scannerOpen && (
         <QrScannerModal

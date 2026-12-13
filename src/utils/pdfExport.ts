@@ -452,3 +452,222 @@ export function downloadAdminReportPdf(params: {
   const dayStr = new Date().toISOString().slice(0, 10);
   savePdfBlob(doc, `rapport-tanacolis-${dayStr}.pdf`);
 }
+
+export function downloadVehicleManifestPdf(params: {
+  manifestNumber: string;
+  vehiclePlate: string;
+  driverName?: string;
+  driverPhone?: string;
+  originLabel: string;
+  destinationLabel: string;
+  actionLabel: string;
+  agentName: string;
+  parcels: Parcel[];
+}): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+  let y = 14;
+
+  const totalCount = params.parcels.reduce((sum, p) => sum + Math.max(1, p.parcelCount || 1), 0);
+  const totalWeight = params.parcels.reduce((sum, p) => sum + (Number(p.weightKg) || 0), 0);
+  const totalCollectMGA = params.parcels
+    .filter((p) => p.paymentStatus !== 'paye')
+    .reduce((sum, p) => sum + (Number(p.priceMGA) || 0), 0);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text(cleanPdfText(`TanaColis - Bordereau de route ${params.manifestNumber}`), margin, y);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text(cleanPdfText(`Edite le : ${formatDateTime(new Date())}`), pageWidth - margin, y, {
+    align: 'right',
+  });
+
+  y += 6.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, pageWidth - margin * 2, 16, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(cleanPdfText(`Vehicule : ${params.vehiclePlate}`), margin + 4, y + 6);
+  doc.text(
+    cleanPdfText(`Chauffeur : ${params.driverName || 'Non renseigne'}${params.driverPhone ? ` (${params.driverPhone})` : ''}`),
+    margin + 68,
+    y + 6
+  );
+  doc.text(cleanPdfText(`Etape : ${params.actionLabel} -> ${params.destinationLabel}`), margin + 160, y + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    cleanPdfText(
+      `Depart : ${params.originLabel} · Total : ${params.parcels.length} fiches (${totalCount} colis, ${totalWeight.toFixed(1)} kg) · Reste a encaisser : ${formatMGA(totalCollectMGA)} · Agent : ${params.agentName}`
+    ),
+    margin + 4,
+    y + 12.5
+  );
+
+  y += 20;
+  const drawHeader = (topY: number) => {
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, topY, pageWidth - margin * 2, 8, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Code suivi', margin + 2, topY + 5.3);
+    doc.text('Origine -> Destination', margin + 32, topY + 5.3);
+    doc.text('Destinataire & Tel.', margin + 104, topY + 5.3);
+    doc.text('Contenu', margin + 162, topY + 5.3);
+    doc.text('Poids/Nb', margin + 218, topY + 5.3);
+    doc.text('Paiement', margin + 245, topY + 5.3);
+    return topY + 10;
+  };
+
+  y = drawHeader(y);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+
+  for (const p of params.parcels) {
+    if (y > pageHeight - 26) {
+      doc.addPage();
+      y = 14;
+      y = drawHeader(y);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+    }
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.text(cleanPdfText(p.trackingCode), margin + 2, y + 3.5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(cleanPdfText(`${p.originAgencyName} -> ${p.destinationAgencyName}`).slice(0, 40), margin + 32, y + 3.5);
+    doc.text(cleanPdfText(`${p.recipientName} (${p.recipientPhone})`).slice(0, 32), margin + 104, y + 3.5);
+    doc.text(cleanPdfText(p.contentDescription).slice(0, 30), margin + 162, y + 3.5);
+    doc.text(`${p.weightKg} kg (${p.parcelCount})`, margin + 218, y + 3.5);
+    const payTxt =
+      p.paymentStatus === 'paye'
+        ? 'Paye'
+        : `${PAYMENT_STATUS_LABELS[p.paymentStatus]} (${formatMGA(p.priceMGA)})`;
+    doc.text(cleanPdfText(payTxt).slice(0, 26), margin + 245, y + 3.5);
+
+    y += 6.8;
+    doc.setDrawColor(241, 245, 249);
+    doc.line(margin, y - 1, pageWidth - margin, y - 1);
+  }
+
+  // Signatures footer
+  const sigY = Math.min(pageHeight - 16, y + 10);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(cleanPdfText(`Visa Agent (${params.agentName}) : _______________________`), margin, sigY);
+  doc.text(
+    cleanPdfText(`Visa Chauffeur (${params.driverName || params.vehiclePlate}) : _______________________`),
+    pageWidth - margin - 105,
+    sigY
+  );
+
+  savePdfBlob(doc, `manifeste-${cleanPdfText(params.vehiclePlate)}-${cleanPdfText(params.manifestNumber)}.pdf`);
+}
+
+export function downloadCashClosurePdf(params: {
+  periodLabel: string;
+  agencyLabel: string;
+  totalBilledMGA: number;
+  totalPaidMGA: number;
+  totalPartialMGA: number;
+  totalUnpaidMGA: number;
+  byMethod: Array<{ label: string; count: number; paidMGA: number; pendingMGA: number }>;
+  byAgency: Array<{ agencyName: string; count: number; paidMGA: number; pendingMGA: number }>;
+}): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 14;
+  let y = 16;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text('TanaColis - Cloture de caisse', margin, y);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  y += 5.5;
+  doc.text(cleanPdfText(`Periode : ${params.periodLabel} · Perimetre : ${params.agencyLabel}`), margin, y);
+  doc.text(cleanPdfText(`Edite le : ${formatDateTime(new Date())}`), pageWidth - margin, y, {
+    align: 'right',
+  });
+
+  y += 6;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, pageWidth - margin * 2, 22, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(cleanPdfText(`Total facture : ${formatMGA(params.totalBilledMGA)}`), margin + 5, y + 8);
+  doc.setTextColor(4, 120, 87);
+  doc.text(cleanPdfText(`Encaisse (Paye) : ${formatMGA(params.totalPaidMGA)}`), margin + 96, y + 8);
+  doc.setTextColor(180, 83, 9);
+  doc.text(cleanPdfText(`Partiel : ${formatMGA(params.totalPartialMGA)}`), margin + 5, y + 16);
+  doc.setTextColor(185, 28, 28);
+  doc.text(cleanPdfText(`Reste a encaisser : ${formatMGA(params.totalUnpaidMGA)}`), margin + 96, y + 16);
+
+  y += 30;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Ventilation par mode de paiement', margin, y);
+  y += 5;
+  doc.setFillColor(241, 245, 249);
+  doc.rect(margin, y, pageWidth - margin * 2, 7.5, 'F');
+  doc.setFontSize(8);
+  doc.text('Mode', margin + 3, y + 5);
+  doc.text('Colis', margin + 88, y + 5);
+  doc.text('Encaisse', margin + 116, y + 5);
+  doc.text('A encaisser', margin + 154, y + 5);
+  y += 10;
+
+  doc.setFont('helvetica', 'normal');
+  for (const row of params.byMethod) {
+    doc.text(cleanPdfText(row.label), margin + 3, y);
+    doc.text(String(row.count), margin + 88, y);
+    doc.text(cleanPdfText(formatMGA(row.paidMGA)), margin + 116, y);
+    doc.text(cleanPdfText(formatMGA(row.pendingMGA)), margin + 154, y);
+    y += 6.5;
+  }
+
+  y += 6;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('Ventilation par agence', margin, y);
+  y += 5;
+  doc.setFillColor(241, 245, 249);
+  doc.rect(margin, y, pageWidth - margin * 2, 7.5, 'F');
+  doc.setFontSize(8);
+  doc.text('Agence', margin + 3, y + 5);
+  doc.text('Colis', margin + 88, y + 5);
+  doc.text('Encaisse', margin + 116, y + 5);
+  doc.text('A encaisser', margin + 154, y + 5);
+  y += 10;
+
+  doc.setFont('helvetica', 'normal');
+  for (const ag of params.byAgency) {
+    doc.text(cleanPdfText(ag.agencyName).slice(0, 42), margin + 3, y);
+    doc.text(String(ag.count), margin + 88, y);
+    doc.text(cleanPdfText(formatMGA(ag.paidMGA)), margin + 116, y);
+    doc.text(cleanPdfText(formatMGA(ag.pendingMGA)), margin + 154, y);
+    y += 6.5;
+  }
+
+  const dayStr = new Date().toISOString().slice(0, 10);
+  savePdfBlob(doc, `caisse-tanacolis-${dayStr}.pdf`);
+}

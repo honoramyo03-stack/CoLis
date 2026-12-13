@@ -995,6 +995,7 @@ export async function createParcel(
 ): Promise<Parcel> {
   const trackingCode = await allocateDailyTrackingCode();
   const receiptNumber = `REC-${trackingCode}`;
+  const pickupCode = String(1000 + Math.floor(Math.random() * 9000));
   const status: ParcelStatus = 'enregistre';
   const statusMeta = PARCEL_STATUS_META[status];
   const eventId = makeId('EVT');
@@ -1025,6 +1026,7 @@ export async function createParcel(
     paymentMethod: input.paymentMethod,
     paymentStatus: isStaffRole(actor.role, actor.permissions) ? input.paymentStatus : 'non_paye',
     receiptNumber,
+    pickupCode,
     status,
     assignedAgentUid: actor.uid,
     assignedAgentName: actor.displayName,
@@ -1429,7 +1431,7 @@ export async function updateParcelCheckpoint(
           'currentAgencyId', 'currentAgencyName', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone',
           'deliveryAddress', 'pickupPoint', 'contentDescription', 'parcelCount', 'weightKg', 'dimensions',
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
-          'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
+          'receiptNumber', 'pickupCode', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
           'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt',
         ]);
@@ -1497,6 +1499,7 @@ export async function updateParcelCheckpoint(
         checkStr('transportMode', 64, true);
         checkStr('paymentMethod', 64, true);
         checkStr('receiptNumber', 64, false);
+        checkStr('pickupCode', 12, false);
         checkStr('assignedAgentUid', 128, false);
         checkStr('assignedAgentName', 120, false);
         checkStr('assignedVehicleId', 64, false);

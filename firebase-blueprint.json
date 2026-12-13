@@ -193,6 +193,7 @@
         "paymentMethod": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "paymentStatus": { "type": "string", "enum": ["paye", "non_paye", "partiel"] },
         "receiptNumber": { "type": "string", "maxLength": 64 },
+        "pickupCode": { "type": "string", "maxLength": 12 },
         "status": {
           "type": "string",
           "enum": ["enregistre", "en_attente_depart", "en_transit", "arrive_toamasina", "en_route_mananara", "arrive_agence", "en_livraison", "livre", "en_retard", "signale_perdu", "annule"]

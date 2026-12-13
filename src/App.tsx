@@ -5,6 +5,7 @@ import { NotificationProvider } from './contexts/NotificationContext';
 import { AdaptiveChoiceField } from './components/AdaptiveChoiceField';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginModal } from './components/LoginModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { AdminDashboardView } from './views/AdminDashboardView';
 import { AgentMobileView } from './views/AgentMobileView';
 import { PublicTrackingView } from './views/PublicTrackingView';
@@ -138,8 +139,9 @@ function MainShell() {
             </div>
           )}
 
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Single primary action + optional PWA install button */}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
             {!authReady ? (
               <span className="text-xs text-slate-400 whitespace-nowrap">Chargement...</span>
             ) : firebaseUser ? (
@@ -292,6 +294,7 @@ function MainShell() {
         </div>
       </footer>
 
+      <OfflineIndicator />
       <LoginModal />
     </div>
   );

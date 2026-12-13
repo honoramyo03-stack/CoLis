@@ -401,7 +401,7 @@ service cloud.firestore {
           'currentAgencyId', 'currentAgencyName', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone',
           'deliveryAddress', 'pickupPoint', 'contentDescription', 'parcelCount', 'weightKg', 'dimensions',
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
-          'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
+          'receiptNumber', 'pickupCode', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
           'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
         ])
@@ -429,6 +429,7 @@ service cloud.firestore {
         && data.paymentMethod is string && data.paymentMethod.size() <= 64
         && data.paymentStatus in ['paye', 'non_paye', 'partiel']
         && (!('receiptNumber' in data) || data.receiptNumber == null || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!('pickupCode' in data) || data.pickupCode == null || (data.pickupCode is string && data.pickupCode.size() <= 12))
         && data.status in ['enregistre', 'en_attente_depart', 'en_transit', 'arrive_toamasina', 'en_route_mananara', 'arrive_agence', 'en_livraison', 'livre', 'en_retard', 'signale_perdu', 'annule']
         && (!('assignedAgentUid' in data) || data.assignedAgentUid == null || (data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128))
         && (!('assignedAgentName' in data) || data.assignedAgentName == null || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
@@ -459,7 +460,7 @@ service cloud.firestore {
           'currentAgencyId', 'currentAgencyName', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone',
           'deliveryAddress', 'pickupPoint', 'contentDescription', 'parcelCount', 'weightKg', 'dimensions',
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
-          'receiptNumber', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
+          'receiptNumber', 'pickupCode', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
           'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
         ])
@@ -487,6 +488,7 @@ service cloud.firestore {
         && (!changed.hasAny(['priceMGA']) || (data.priceMGA is number && data.priceMGA >= 0))
         && (!changed.hasAny(['paymentMethod']) || (data.paymentMethod is string && data.paymentMethod.size() <= 64))
         && (!changed.hasAny(['receiptNumber']) || data.receiptNumber == null || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!changed.hasAny(['pickupCode']) || data.pickupCode == null || (data.pickupCode is string && data.pickupCode.size() <= 12))
         && (!changed.hasAny(['assignedAgentUid']) || data.assignedAgentUid == null || (data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128))
         && (!changed.hasAny(['assignedAgentName']) || data.assignedAgentName == null || (data.assignedAgentName is string && data.assignedAgentName.size() <= 120))
         && (!changed.hasAny(['assignedVehicleId']) || data.assignedVehicleId == null || (data.assignedVehicleId is string && data.assignedVehicleId.size() <= 64))

@@ -15,6 +15,7 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  KeyRound,
   Link2,
   Lock,
   MapPin,
@@ -33,6 +34,7 @@ import {
   Unlock,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
@@ -126,7 +128,12 @@ import {
   isAdminRole,
   resolveOptionLabel,
 } from '../types/logistics';
-import { downloadAdminReportPdf } from '../utils/pdfExport';
+import { downloadAdminReportPdf, downloadCashClosurePdf } from '../utils/pdfExport';
+import {
+  buildParcelAlertMessage,
+  buildSmsUrl,
+  buildWhatsAppUrl,
+} from '../utils/clientAlert';
 import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 import { buildRoutePreviewStops } from '../utils/transitRoute';
 
@@ -224,7 +231,11 @@ export function AdminDashboardView() {
   const [overrideCheckpointMode, setOverrideCheckpointMode] = useState<string>('__agency__');
   const [overrideCustomCheckpoint, setOverrideCustomCheckpoint] = useState('');
   const [overrideJustification, setOverrideJustification] = useState('');
-  const [notifResult, setNotifResult] = useState<{ preview: string; waLink?: string } | null>(null);
+  const [notifResult, setNotifResult] = useState<{
+    preview: string;
+    waLink?: string;
+    smsLink?: string;
+  } | null>(null);
   const [mmResult, setMmResult] = useState<string | null>(null);
 
   // Create / Edit Parcel Modal
@@ -345,10 +356,13 @@ export function AdminDashboardView() {
   const [tfActive, setTfActive] = useState(true);
   const [confirmDeleteTariffId, setConfirmDeleteTariffId] = useState<string | null>(null);
 
-  // Report & Dispute text reply drafts
+  // Report, Cash Tracking & Dispute text reply drafts
   const [repAgency, setRepAgency] = useState('all');
   const [repDest, setRepDest] = useState('all');
   const [repDays, setRepDays] = useState<number>(30);
+  const [cashPeriod, setCashPeriod] = useState<'today' | 'yesterday' | '7d' | '30d' | 'custom'>('today');
+  const [cashCustomDate, setCashCustomDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [cashAgencyId, setCashAgencyId] = useState<string>('all');
   const [disputeReplyDrafts, setDisputeReplyDrafts] = useState<Record<string, string>>({});
 
   // Custom catalog options inline & management state (transport modes, payment methods, roles, vehicle types)
@@ -668,6 +682,136 @@ export function AdminDashboardView() {
     [catalogOptions]
   );
 
+  const cashSummary = useMemo(() => {
+    const getParcelIsoDay = (p: Parcel): string => {
+      const ts = p.createdAt as { toDate?: () => Date } | undefined;
+      if (ts?.toDate) return ts.toDate().toISOString().slice(0, 10);
+      if (/^\d{6}-/.test(p.trackingCode)) {
+        const yy = p.trackingCode.slice(0, 2);
+        const mm = p.trackingCode.slice(2, 4);
+        const dd = p.trackingCode.slice(4, 6);
+        return `20${yy}-${mm}-${dd}`;
+      }
+      return '';
+    };
+
+    const now = new Date();
+    const todayIso = now.toISOString().slice(0, 10);
+    const yest = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+    const cutoff7 = new Date(now.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+    const cutoff30 = new Date(now.getTime() - 29 * 86400000).toISOString().slice(0, 10);
+
+    const scoped = parcels.filter((p) => {
+      if (p.isArchived || p.status === 'annule') return false;
+      if (cashAgencyId !== 'all' && p.originAgencyId !== cashAgencyId) return false;
+      const day = getParcelIsoDay(p);
+      if (!day) return cashPeriod === '30d';
+      if (cashPeriod === 'today') return day === todayIso;
+      if (cashPeriod === 'yesterday') return day === yest;
+      if (cashPeriod === 'custom') return day === cashCustomDate;
+      if (cashPeriod === '7d') return day >= cutoff7;
+      return day >= cutoff30;
+    });
+
+    const todayOnly = parcels.filter(
+      (p) => !p.isArchived && p.status !== 'annule' && getParcelIsoDay(p) === todayIso
+    );
+    const todayPaidMGA = todayOnly
+      .filter((p) => p.paymentStatus === 'paye')
+      .reduce((acc, p) => acc + (p.priceMGA || 0), 0);
+    const todayPendingMGA = todayOnly
+      .filter((p) => p.paymentStatus !== 'paye')
+      .reduce((acc, p) => acc + (p.priceMGA || 0), 0);
+
+    let totalBilledMGA = 0;
+    let totalPaidMGA = 0;
+    let totalPartialMGA = 0;
+    let totalUnpaidMGA = 0;
+
+    const methodAgg: Record<string, { label: string; count: number; paidMGA: number; pendingMGA: number }> = {};
+    for (const opt of paymentMethodOptions) {
+      methodAgg[opt.value] = { label: opt.label, count: 0, paidMGA: 0, pendingMGA: 0 };
+    }
+
+    const agencyAgg: Record<string, { agencyName: string; count: number; paidMGA: number; pendingMGA: number }> = {};
+
+    for (const p of scoped) {
+      const amt = p.priceMGA || 0;
+      totalBilledMGA += amt;
+      if (p.paymentStatus === 'paye') {
+        totalPaidMGA += amt;
+      } else if (p.paymentStatus === 'partiel') {
+        totalPartialMGA += amt;
+        totalUnpaidMGA += amt;
+      } else {
+        totalUnpaidMGA += amt;
+      }
+
+      const methodKey = p.paymentMethod || 'especes';
+      if (!methodAgg[methodKey]) {
+        methodAgg[methodKey] = {
+          label: resolveOptionLabel(methodKey, PAYMENT_METHOD_LABELS, catalogOptions, 'payment_method'),
+          count: 0,
+          paidMGA: 0,
+          pendingMGA: 0,
+        };
+      }
+      methodAgg[methodKey].count += 1;
+      if (p.paymentStatus === 'paye') {
+        methodAgg[methodKey].paidMGA += amt;
+      } else {
+        methodAgg[methodKey].pendingMGA += amt;
+      }
+
+      const agKey = p.originAgencyId || 'autre';
+      if (!agencyAgg[agKey]) {
+        agencyAgg[agKey] = {
+          agencyName: p.originAgencyName || 'Agence',
+          count: 0,
+          paidMGA: 0,
+          pendingMGA: 0,
+        };
+      }
+      agencyAgg[agKey].count += 1;
+      if (p.paymentStatus === 'paye') {
+        agencyAgg[agKey].paidMGA += amt;
+      } else {
+        agencyAgg[agKey].pendingMGA += amt;
+      }
+    }
+
+    const periodLabel =
+      cashPeriod === 'today'
+        ? `Aujourd'hui (${todayIso})`
+        : cashPeriod === 'yesterday'
+        ? `Hier (${yest})`
+        : cashPeriod === 'custom'
+        ? `Date : ${cashCustomDate}`
+        : cashPeriod === '7d'
+        ? '7 derniers jours'
+        : '30 derniers jours';
+
+    const agencyLabel =
+      cashAgencyId === 'all'
+        ? 'Toutes les agences'
+        : agencies.find((a) => a.id === cashAgencyId)?.name || cashAgencyId;
+
+    return {
+      periodLabel,
+      agencyLabel,
+      count: scoped.length,
+      totalBilledMGA,
+      totalPaidMGA,
+      totalPartialMGA,
+      totalUnpaidMGA,
+      todayCount: todayOnly.length,
+      todayPaidMGA,
+      todayPendingMGA,
+      byMethod: Object.values(methodAgg),
+      byAgency: Object.values(agencyAgg).sort((a, b) => b.paidMGA + b.pendingMGA - (a.paidMGA + a.pendingMGA)),
+    };
+  }, [parcels, agencies, catalogOptions, paymentMethodOptions, cashPeriod, cashCustomDate, cashAgencyId]);
+
   const activeCreateTariff = useMemo(
     () => tariffs.find((t) => t.originAgencyId === cOrigin && t.destinationAgencyId === cDest) || tariffs[0],
     [tariffs, cOrigin, cDest]
@@ -866,18 +1010,47 @@ export function AdminDashboardView() {
 
   const handleSendTrackingNotification = async (channel: 'sms' | 'whatsapp') => {
     if (!selectedParcel) return;
-    const res = await fetch('/api/v1/notifications/dispatch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        trackingCode: selectedParcel.trackingCode,
-        channel,
-        recipientPhone: selectedParcel.recipientPhone,
-        statusLabel: PARCEL_STATUS_META[selectedParcel.status].label,
-      }),
+    const message = buildParcelAlertMessage({
+      parcel: selectedParcel,
+      status: selectedParcel.status,
+      checkpointCity: selectedParcel.currentAgencyName || selectedParcel.originAgencyName,
+      includePickupCode: true,
     });
-    const data = await res.json();
-    setNotifResult({ preview: data.messagePreview, waLink: data.whatsappDeepLink });
+    const localWaLink = buildWhatsAppUrl(selectedParcel.recipientPhone, message) || undefined;
+    const localSmsLink = buildSmsUrl(selectedParcel.recipientPhone, message) || undefined;
+
+    try {
+      const res = await fetch('/api/v1/notifications/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackingCode: selectedParcel.trackingCode,
+          channel,
+          recipientPhone: selectedParcel.recipientPhone,
+          statusLabel: PARCEL_STATUS_META[selectedParcel.status].label,
+          pickupCode: selectedParcel.pickupCode,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setNotifResult({
+          preview: selectedParcel.pickupCode
+            ? `${data.messagePreview || message} (Code retrait : ${selectedParcel.pickupCode})`
+            : data.messagePreview || message,
+          waLink: localWaLink || data.whatsappDeepLink,
+          smsLink: localSmsLink,
+        });
+        return;
+      }
+    } catch {
+      // Fallback cleanly to local client link formatting
+    }
+
+    setNotifResult({
+      preview: message,
+      waLink: localWaLink,
+      smsLink: localSmsLink,
+    });
   };
 
   const handleInitMobileMoney = async (operator: 'mvola' | 'orange_money' | 'airtel_money') => {
@@ -1742,6 +1915,33 @@ export function AdminDashboardView() {
                   </div>
                 </div>
               ))}
+            </div>
+
+            {/* Today's Cash Summary Banner */}
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-emerald-950">
+                    Caisse du jour ({cashSummary.todayCount} colis enregistrés aujourd&apos;hui)
+                  </div>
+                  <div className="text-xs text-emerald-900 mt-0.5 tabular-nums">
+                    Encaissé : <span className="font-bold">{formatMGA(cashSummary.todayPaidMGA)}</span> · Reste à percevoir :{' '}
+                    <span className="font-bold text-amber-800">{formatMGA(cashSummary.todayPendingMGA)}</span>
+                  </div>
+                </div>
+              </div>
+              {hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) && (
+                <button
+                  type="button"
+                  onClick={() => navigateSection('reports')}
+                  className="px-4 py-2 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-950 text-xs font-semibold rounded-xl min-h-[40px] shrink-0"
+                >
+                  Ouvrir le suivi de caisse détaillé
+                </button>
+              )}
             </div>
 
             {/* 4 Charts Grid */}
@@ -3158,6 +3358,164 @@ export function AdminDashboardView() {
             </div>
             )}
 
+            {/* Suivi de caisse journalier par agence & mode de paiement */}
+            {hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <Wallet className="w-5 h-5 text-emerald-700" />
+                    Suivi de caisse journalier par agence &amp; mode de paiement
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Contrôlez les encaissements réels (Espèces, MVola, Orange Money, Airtel Money) et les montants restants à percevoir.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCashClosurePdf({
+                      periodLabel: cashSummary.periodLabel,
+                      agencyLabel: cashSummary.agencyLabel,
+                      totalBilledMGA: cashSummary.totalBilledMGA,
+                      totalPaidMGA: cashSummary.totalPaidMGA,
+                      totalPartialMGA: cashSummary.totalPartialMGA,
+                      totalUnpaidMGA: cashSummary.totalUnpaidMGA,
+                      byMethod: cashSummary.byMethod,
+                      byAgency: cashSummary.byAgency,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-xl min-h-[40px] shrink-0"
+                >
+                  <FileText className="w-4 h-4" />
+                  PDF Clôture de caisse
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Période de caisse</label>
+                  <select
+                    value={cashPeriod}
+                    onChange={(e) => setCashPeriod(e.target.value as typeof cashPeriod)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                  >
+                    <option value="today">Aujourd&apos;hui</option>
+                    <option value="yesterday">Hier</option>
+                    <option value="7d">7 derniers jours</option>
+                    <option value="30d">30 derniers jours</option>
+                    <option value="custom">Date précise...</option>
+                  </select>
+                </div>
+
+                {cashPeriod === 'custom' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Choisir la date</label>
+                    <input
+                      type="date"
+                      value={cashCustomDate}
+                      onChange={(e) => setCashCustomDate(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Agence d&apos;origine</label>
+                  <select
+                    value={cashAgencyId}
+                    onChange={(e) => setCashAgencyId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl min-h-[42px] bg-white"
+                  >
+                    <option value="all">Toutes les agences</option>
+                    {agencies.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.city})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 bg-slate-50 rounded-xl">
+                  <div className="text-xs text-slate-500">Total facturé ({cashSummary.count} colis)</div>
+                  <div className="text-lg font-bold font-mono text-slate-900 tabular-nums mt-0.5">
+                    {formatMGA(cashSummary.totalBilledMGA)}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl">
+                  <div className="text-xs text-emerald-800">Encaissé (Payé)</div>
+                  <div className="text-lg font-bold font-mono text-emerald-900 tabular-nums mt-0.5">
+                    {formatMGA(cashSummary.totalPaidMGA)}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl">
+                  <div className="text-xs text-amber-800">Partiellement payé</div>
+                  <div className="text-lg font-bold font-mono text-amber-900 tabular-nums mt-0.5">
+                    {formatMGA(cashSummary.totalPartialMGA)}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl">
+                  <div className="text-xs text-rose-800">Reste à encaisser</div>
+                  <div className="text-lg font-bold font-mono text-rose-900 tabular-nums mt-0.5">
+                    {formatMGA(cashSummary.totalUnpaidMGA)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">
+                    Par mode de paiement
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {cashSummary.byMethod.map((row) => (
+                      <div key={row.label} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-slate-900">{row.label}</div>
+                          <div className="text-slate-500">{row.count} colis</div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums">
+                          <div className="font-bold text-emerald-800">{formatMGA(row.paidMGA)}</div>
+                          {row.pendingMGA > 0 && (
+                            <div className="text-[11px] text-amber-700">Attente : {formatMGA(row.pendingMGA)}</div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">
+                    Par agence
+                  </div>
+                  {cashSummary.byAgency.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500">Aucun mouvement sur cette période.</div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 text-xs">
+                      {cashSummary.byAgency.map((ag) => (
+                        <div key={ag.agencyName} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-900">{ag.agencyName}</div>
+                            <div className="text-slate-500">{ag.count} colis</div>
+                          </div>
+                          <div className="text-right font-mono tabular-nums">
+                            <div className="font-bold text-emerald-800">{formatMGA(ag.paidMGA)}</div>
+                            {ag.pendingMGA > 0 && (
+                              <div className="text-[11px] text-amber-700">À percevoir : {formatMGA(ag.pendingMGA)}</div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            )}
+
             {/* Litiges */}
             {hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions) && (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
@@ -3400,6 +3758,15 @@ export function AdminDashboardView() {
               <div><span className="text-slate-500">Poids / Nb :</span> <span className="font-semibold tabular-nums">{selectedParcel.weightKg} kg · {selectedParcel.parcelCount} colis</span></div>
               <div><span className="text-slate-500">Tarif :</span> <span className="font-mono font-bold tabular-nums">{formatMGA(selectedParcel.priceMGA)} ({PAYMENT_STATUS_LABELS[selectedParcel.paymentStatus]})</span></div>
               <div><span className="text-slate-500">Véhicule :</span> <span className="font-mono">{selectedParcel.assignedVehiclePlate || 'Non affecté'}</span></div>
+              {selectedParcel.pickupCode && (
+                <div className="col-span-2 flex items-center gap-2 pt-2 border-t border-slate-200">
+                  <KeyRound className="w-4 h-4 text-emerald-700" />
+                  <span className="text-slate-600">Code secret de retrait destinataire :</span>
+                  <span className="font-mono font-bold text-sm text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-lg">
+                    {selectedParcel.pickupCode}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Quick Actions: Edit, PDF Movements, Label, Notifications, Mobile Money */}
@@ -3453,18 +3820,28 @@ export function AdminDashboardView() {
             </div>
 
             {notifResult && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1.5">
-                <div>{notifResult.preview}</div>
-                {notifResult.waLink && (
-                  <a
-                    href={notifResult.waLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-block font-semibold underline"
-                  >
-                    Ouvrir dans WhatsApp
-                  </a>
-                )}
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-2">
+                <div className="whitespace-pre-line">{notifResult.preview}</div>
+                <div className="flex flex-wrap gap-3">
+                  {notifResult.waLink && (
+                    <a
+                      href={notifResult.waLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-block font-semibold underline"
+                    >
+                      Ouvrir dans WhatsApp
+                    </a>
+                  )}
+                  {notifResult.smsLink && (
+                    <a
+                      href={notifResult.smsLink}
+                      className="inline-block font-semibold underline"
+                    >
+                      Ouvrir SMS
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 
