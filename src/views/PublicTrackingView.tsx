@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Clock,
   Copy,
@@ -20,6 +21,7 @@ import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUp
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
+import { getNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 import {
   createDispute,
   createParcel,
@@ -53,6 +55,38 @@ import {
   resolveOptionLabel,
 } from '../types/logistics';
 
+type PublicSubTab = 'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels';
+
+const VALID_PUBLIC_TABS: readonly PublicSubTab[] = [
+  'track',
+  'prices',
+  'tariffs',
+  'agencies',
+  'my_parcels',
+];
+
+function readClientRouteFromUrl(): {
+  tab: PublicSubTab;
+  track: string;
+  origin: string;
+  dest: string;
+} {
+  if (typeof window === 'undefined') {
+    return { tab: 'track', track: '', origin: '', dest: '' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab');
+  const tab: PublicSubTab = VALID_PUBLIC_TABS.includes(rawTab as PublicSubTab)
+    ? (rawTab as PublicSubTab)
+    : 'track';
+  return {
+    tab,
+    track: (params.get('track') || '').trim().toUpperCase(),
+    origin: params.get('origin') || '',
+    dest: params.get('dest') || '',
+  };
+}
+
 interface PublicTrackingViewProps {
   initialTrackingCode?: string;
 }
@@ -60,12 +94,16 @@ interface PublicTrackingViewProps {
 export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewProps) {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, catalogOptions, openLoginModal } = useAuth();
   const { pushNotification } = useNotification();
-  const [subTab, setSubTab] = useState<'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels'>('track');
-  const [codeInput, setCodeInput] = useState(initialTrackingCode || '');
+  const initialRoute = useMemo(() => readClientRouteFromUrl(), []);
+  const [subTab, setSubTab] = useState<PublicSubTab>(initialRoute.tab);
+  const [navIndex, setNavIndex] = useState<number>(() => getNavIndex());
+  const [codeInput, setCodeInput] = useState(initialRoute.track || initialTrackingCode || '');
   const [tracking, setTracking] = useState<TrackingPublic | null>(null);
   const [events, setEvents] = useState<TrackingPublicEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchedCode, setSearchedCode] = useState('');
+  const searchedCodeRef = useRef('');
+  searchedCodeRef.current = searchedCode;
   const [copied, setCopied] = useState(false);
   const [printMovementsTarget, setPrintMovementsTarget] = useState<{
     tracking: TrackingPublic;
@@ -145,33 +183,104 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     }
   }, [firebaseUser, profile, effectiveRole, effectivePermissions]);
 
-  const performLookup = async (code: string) => {
-    const clean = code.trim().toUpperCase();
-    if (!clean) return;
-    setLoading(true);
-    setSearchedCode(clean);
-    try {
-      const result = await fetchPublicTracking(clean);
-      setTracking(result.tracking);
-      setEvents(result.events);
-      if (!result.tracking) {
-        pushNotification(`Aucun colis trouvé pour le code ${clean}.`, 'warning');
+  const performLookup = useCallback(
+    async (code: string, options?: { syncHistory?: boolean }) => {
+      const clean = code.trim().toUpperCase();
+      if (!clean) return;
+      if (options?.syncHistory !== false) {
+        navigateWithHistory({
+          pathname: '/',
+          params: {
+            tab: null,
+            track: clean,
+          },
+        });
+        setNavIndex(getNavIndex());
+        setSubTab('track');
       }
-    } finally {
-      setLoading(false);
-    }
-  };
+      setLoading(true);
+      setSearchedCode(clean);
+      searchedCodeRef.current = clean;
+      try {
+        const result = await fetchPublicTracking(clean);
+        setTracking(result.tracking);
+        setEvents(result.events);
+        if (!result.tracking) {
+          pushNotification(`Aucun colis trouvé pour le code ${clean}.`, 'warning');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [pushNotification]
+  );
+
+  const navigateTab = useCallback(
+    (
+      nextTab: PublicSubTab,
+      opts?: { track?: string | null; origin?: string; dest?: string }
+    ) => {
+      const trackParam =
+        opts?.track !== undefined ? opts.track : searchedCodeRef.current || null;
+      navigateWithHistory({
+        pathname: '/',
+        params: {
+          tab: nextTab === 'track' ? null : nextTab,
+          track: trackParam,
+          origin: nextTab === 'tariffs' ? opts?.origin || undefined : null,
+          dest: nextTab === 'tariffs' ? opts?.dest || undefined : null,
+        },
+      });
+      setSubTab(nextTab);
+      setNavIndex(getNavIndex());
+    },
+    []
+  );
 
   useEffect(() => {
-    if (initialTrackingCode) {
-      setCodeInput(initialTrackingCode);
-      void performLookup(initialTrackingCode);
+    const syncFromUrl = () => {
+      const route = readClientRouteFromUrl();
+      setSubTab(route.tab);
+      setNavIndex(getNavIndex());
+      if (route.origin) setEstOrigin(route.origin);
+      if (route.dest) setEstDest(route.dest);
+
+      if (route.track) {
+        setCodeInput(route.track);
+        if (route.track !== searchedCodeRef.current) {
+          void performLookup(route.track, { syncHistory: false });
+        }
+      } else if (searchedCodeRef.current) {
+        setCodeInput('');
+        setSearchedCode('');
+        searchedCodeRef.current = '';
+        setTracking(null);
+        setEvents([]);
+        setShowDisputeForm(false);
+      }
+    };
+
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener(URL_SYNC_EVENT, syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener(URL_SYNC_EVENT, syncFromUrl);
+    };
+  }, [performLookup]);
+
+  useEffect(() => {
+    const targetCode = (initialRoute.track || initialTrackingCode || '').trim().toUpperCase();
+    if (targetCode && targetCode !== searchedCodeRef.current) {
+      setCodeInput(targetCode);
+      void performLookup(targetCode, { syncHistory: false });
     }
-  }, [initialTrackingCode]);
+    if (initialRoute.origin) setEstOrigin(initialRoute.origin);
+    if (initialRoute.dest) setEstDest(initialRoute.dest);
+  }, [initialRoute, initialTrackingCode, performLookup]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void performLookup(codeInput);
+    void performLookup(codeInput, { syncHistory: true });
   };
 
   const transportModeOptions = useMemo(
@@ -373,7 +482,19 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           </button>
         </form>
 
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div>
+            {navIndex > 0 && (
+              <button
+                type="button"
+                onClick={() => window.history.back()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors min-h-[34px]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Retour
+              </button>
+            )}
+          </div>
           {/* Segmented Sub-navigation */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             {[
@@ -386,7 +507,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSubTab(tab.id as typeof subTab)}
+                onClick={() => navigateTab(tab.id as PublicSubTab)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
                   subTab === tab.id
                     ? 'bg-white text-slate-900 shadow-sm'
@@ -699,7 +820,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
             </div>
             <button
               type="button"
-              onClick={() => setSubTab('tariffs')}
+              onClick={() => navigateTab('tariffs')}
               className="px-4 py-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl min-h-[44px] self-start sm:self-auto whitespace-nowrap"
             >
               Simuler un colis exact
@@ -753,7 +874,10 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                           onClick={() => {
                             setEstOrigin(t.originAgencyId);
                             setEstDest(t.destinationAgencyId);
-                            setSubTab('tariffs');
+                            navigateTab('tariffs', {
+                              origin: t.originAgencyId,
+                              dest: t.destinationAgencyId,
+                            });
                           }}
                           className="text-xs font-semibold text-emerald-700 hover:underline px-2 py-1"
                         >
@@ -879,7 +1003,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                   setReqWeight(estWeight);
                   setReqMode(estMode);
                   setReqFragile(estFragile);
-                  setSubTab('my_parcels');
+                  navigateTab('my_parcels');
                   if (firebaseUser) setShowNewRequest(true);
                 }}
                 className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl min-h-[44px]"
@@ -993,8 +1117,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                           type="button"
                           onClick={() => {
                             setCodeInput(p.trackingCode);
-                            setSubTab('track');
-                            void performLookup(p.trackingCode);
+                            void performLookup(p.trackingCode, { syncHistory: true });
                           }}
                           className="text-xs font-semibold text-emerald-700 hover:underline min-h-[36px] px-2"
                         >

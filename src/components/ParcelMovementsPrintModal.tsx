@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -11,6 +11,7 @@ import {
   formatMGA,
   resolveOptionLabel,
 } from '../types/logistics';
+import { generateBarcodeSvgDataUrl, generateQrPngDataUrl, generateQrSvgDataUrl } from '../utils/labelMedia';
 import { downloadMovementsPdf } from '../utils/pdfExport';
 import { buildParcelQrPayload, buildTrackingQrPayload } from '../utils/qrPayload';
 
@@ -47,17 +48,46 @@ export function ParcelMovementsPrintModal({
 }: ParcelMovementsPrintModalProps) {
   const { catalogOptions } = useAuth();
   const [downloading, setDownloading] = useState(false);
-  const qrPayload = parcel
-    ? buildParcelQrPayload(parcel, catalogOptions)
-    : buildTrackingQrPayload({
-        trackingCode,
-        originLabel,
-        destinationLabel,
-        currentStatusLabel,
-        weightKg,
-      });
-  const qrUrl = `/api/labels/${encodeURIComponent(trackingCode)}/qrcode.svg?payload=${encodeURIComponent(qrPayload)}`;
-  const barcodeUrl = `/api/labels/${encodeURIComponent(trackingCode)}/barcode.svg`;
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  const qrPayload = useMemo(
+    () =>
+      parcel
+        ? buildParcelQrPayload(parcel, catalogOptions)
+        : buildTrackingQrPayload({
+            trackingCode,
+            originLabel,
+            destinationLabel,
+            currentStatusLabel,
+            weightKg,
+          }),
+    [parcel, catalogOptions, trackingCode, originLabel, destinationLabel, currentStatusLabel, weightKg]
+  );
+
+  const barcodeDataUrl = useMemo(
+    () => generateBarcodeSvgDataUrl(trackingCode, { height: 54, showText: true }),
+    [trackingCode]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const svgUrl = await generateQrSvgDataUrl(qrPayload);
+        if (!cancelled) setQrDataUrl(svgUrl);
+      } catch {
+        try {
+          const pngUrl = await generateQrPngDataUrl(qrPayload);
+          if (!cancelled) setQrDataUrl(pngUrl);
+        } catch {
+          if (!cancelled) setQrDataUrl('');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [qrPayload]);
 
   const handleDownloadPdf = async () => {
     setDownloading(true);
@@ -175,22 +205,24 @@ export function ParcelMovementsPrintModal({
               </div>
 
               <div className="shrink-0 bg-white p-1.5 border border-slate-200 rounded-lg self-start sm:self-center text-center">
-                <img
-                  src={qrUrl}
-                  alt={`QR Code ${trackingCode}`}
-                  className="w-24 h-24 object-contain mx-auto"
-                  referrerPolicy="no-referrer"
-                />
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR Code ${trackingCode}`}
+                    className="w-24 h-24 object-contain mx-auto"
+                  />
+                ) : (
+                  <div className="w-24 h-24 bg-slate-100 animate-pulse rounded mx-auto" />
+                )}
                 <div className="text-[10px] text-slate-500 mt-1">Fiche complète QR</div>
               </div>
             </div>
 
             <div className="pt-2 border-t border-slate-200 flex justify-center bg-white rounded-lg p-2">
               <img
-                src={barcodeUrl}
+                src={barcodeDataUrl}
                 alt={`Code-barres ${trackingCode}`}
                 className="max-w-full h-14 object-contain"
-                referrerPolicy="no-referrer"
               />
             </div>
           </div>

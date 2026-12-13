@@ -71,16 +71,7 @@ function MainShell() {
     clearAuthError,
   } = useAuth();
 
-  const [initialTrackCode, setInitialTrackCode] = useState<string>('');
   const [agencies, setAgencies] = useState<Agency[]>([]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const track = params.get('track');
-    if (track) {
-      setInitialTrackCode(track.trim().toUpperCase());
-    }
-  }, []);
 
   const isSuperOrAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
 
@@ -288,7 +279,7 @@ function MainShell() {
 
       {/* Main Viewport routed by simulated role (if active) or portal path */}
       <main className="flex-1">
-        {activeViewMode === 'public' && <PublicTrackingView initialTrackingCode={initialTrackCode} />}
+        {activeViewMode === 'public' && <PublicTrackingView />}
         {activeViewMode === 'agent' && <AgentMobileView />}
         {activeViewMode === 'admin' && <AdminDashboardView />}
       </main>

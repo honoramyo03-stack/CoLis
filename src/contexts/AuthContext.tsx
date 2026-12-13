@@ -19,6 +19,7 @@ import {
   resolveLoginEmailFromIdentifier,
 } from '../services/logisticsService';
 import { CatalogOption, Permission, UserProfile, UserRole } from '../types/logistics';
+import { ensureInitialNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 
 const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'honoramyo01@gmail.com';
 
@@ -301,12 +302,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
-    const onPopState = () => {
+    ensureInitialNavIndex();
+    const syncPortal = () => {
       const next = detectPortalFromLocation();
       setPortalState(next);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('popstate', syncPortal);
+    window.addEventListener(URL_SYNC_EVENT, syncPortal);
+    return () => {
+      window.removeEventListener('popstate', syncPortal);
+      window.removeEventListener(URL_SYNC_EVENT, syncPortal);
+    };
   }, []);
 
   useEffect(() => {
@@ -336,9 +342,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const navigatePortal = (path: '/' | '/agent-rn5' | '/admin-rn5') => {
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
-    }
+    navigateWithHistory({ pathname: path });
     const next = detectPortalFromLocation();
     setPortalState(next);
     if (firebaseUser) {

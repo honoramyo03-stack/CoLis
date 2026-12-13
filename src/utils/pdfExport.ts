@@ -11,6 +11,8 @@ import {
   resolveOptionLabel,
 } from '../types/logistics';
 
+import { generateCode128Svg } from './code128';
+import { svgTextToPngDataUrl } from './labelMedia';
 import { buildParcelQrPayload, buildTrackingQrPayload } from './qrPayload';
 
 export interface PdfMovementItem {
@@ -48,49 +50,6 @@ function savePdfBlob(doc: jsPDF, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-async function svgUrlToPngDataUrl(
-  url: string,
-  scale = 2
-): Promise<{ dataUrl: string; aspect: number } | null> {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const svgText = await res.text();
-    const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
-    const objUrl = URL.createObjectURL(svgBlob);
-
-    return await new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const natW = img.naturalWidth || 300;
-        const natH = img.naturalHeight || 100;
-        const canvas = document.createElement('canvas');
-        canvas.width = natW * scale;
-        canvas.height = natH * scale;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(objUrl);
-          resolve(null);
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/png');
-        URL.revokeObjectURL(objUrl);
-        resolve({ dataUrl, aspect: natW / natH });
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(objUrl);
-        resolve(null);
-      };
-      img.src = objUrl;
-    });
-  } catch {
-    return null;
-  }
-}
-
 async function getQrAndBarcodePngs(
   trackingCode: string,
   qrPayload: string
@@ -98,9 +57,6 @@ async function getQrAndBarcodePngs(
   qrPng: string | null;
   barcodeImg: { dataUrl: string; aspect: number } | null;
 }> {
-  const qrUrl = `/api/labels/${encodeURIComponent(trackingCode)}/qrcode.svg?payload=${encodeURIComponent(qrPayload)}`;
-  const barcodeUrl = `/api/labels/${encodeURIComponent(trackingCode)}/barcode.svg`;
-
   let qrPng: string | null = null;
   try {
     qrPng = await QRCode.toDataURL(qrPayload, {
@@ -109,11 +65,17 @@ async function getQrAndBarcodePngs(
       errorCorrectionLevel: 'M',
     });
   } catch {
-    const qrFromServer = await svgUrlToPngDataUrl(qrUrl, 2);
-    qrPng = qrFromServer?.dataUrl || null;
+    try {
+      const qrSvg = await QRCode.toString(qrPayload, { type: 'svg', margin: 1, width: 220 });
+      const qrFromSvg = await svgTextToPngDataUrl(qrSvg, 2);
+      qrPng = qrFromSvg?.dataUrl || null;
+    } catch {
+      qrPng = null;
+    }
   }
 
-  const barcodeImg = await svgUrlToPngDataUrl(barcodeUrl, 2);
+  const barcodeSvg = generateCode128Svg(trackingCode, { height: 54, showText: true });
+  const barcodeImg = await svgTextToPngDataUrl(barcodeSvg, 2);
   return { qrPng, barcodeImg };
 }
 

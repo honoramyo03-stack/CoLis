@@ -127,6 +127,7 @@ import {
   resolveOptionLabel,
 } from '../types/logistics';
 import { downloadAdminReportPdf } from '../utils/pdfExport';
+import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 
 type AdminSection =
   | 'dashboard'
@@ -138,6 +139,24 @@ type AdminSection =
   | 'tariffs'
   | 'lists'
   | 'reports';
+
+const VALID_ADMIN_SECTIONS: readonly AdminSection[] = [
+  'dashboard',
+  'parcels',
+  'agents',
+  'agencies',
+  'vehicles',
+  'customers',
+  'tariffs',
+  'lists',
+  'reports',
+];
+
+function readAdminSectionFromUrl(): AdminSection {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = new URLSearchParams(window.location.search).get('section');
+  return VALID_ADMIN_SECTIONS.includes(raw as AdminSection) ? (raw as AdminSection) : 'dashboard';
+}
 
 export function AdminDashboardView() {
   const {
@@ -151,7 +170,7 @@ export function AdminDashboardView() {
     refreshCatalogOptions,
   } = useAuth();
   const { pushNotification } = useNotification();
-  const [section, setSection] = useState<AdminSection>('dashboard');
+  const [section, setSection] = useState<AdminSection>(() => readAdminSectionFromUrl());
   const [loading, setLoading] = useState(false);
 
   const [parcels, setParcels] = useState<Parcel[]>([]);
@@ -470,6 +489,7 @@ export function AdminDashboardView() {
         hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions);
       if (!canSeeReportsSection) {
         setSection('dashboard');
+        navigateWithHistory({ params: {}, replace: true });
       }
       return;
     }
@@ -480,16 +500,27 @@ export function AdminDashboardView() {
         hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions);
       if (!canManageLists) {
         setSection('dashboard');
+        navigateWithHistory({ params: {}, replace: true });
       }
       return;
     }
     const requiredPerm = permBySection[section];
     if (requiredPerm && !hasPermission(effectiveRole, requiredPerm, catalogOptions, effectivePermissions)) {
       setSection('dashboard');
+      navigateWithHistory({ params: {}, replace: true });
     }
   }, [effectiveRole, effectivePermissions, section, catalogOptions]);
 
-  const openParcelDetail = async (parcel: Parcel) => {
+  const navigateSection = (nextSection: AdminSection) => {
+    setSection(nextSection);
+    navigateWithHistory({
+      params: {
+        section: nextSection === 'dashboard' ? null : nextSection,
+      },
+    });
+  };
+
+  const openParcelDetail = async (parcel: Parcel, opts?: { syncHistory?: boolean }) => {
     setSelectedParcel(parcel);
     setOverrideStatus(parcel.status);
     setOverrideAgencyId(parcel.currentAgencyId || parcel.originAgencyId || agencies[0]?.id || '');
@@ -499,6 +530,14 @@ export function AdminDashboardView() {
     setNotifResult(null);
     setMmResult(null);
     setSelectedParcelPhotos([]);
+    if (opts?.syncHistory !== false) {
+      navigateWithHistory({
+        params: {
+          section: section === 'dashboard' ? null : section,
+          parcel: parcel.trackingCode,
+        },
+      });
+    }
     const [evts, photos] = await Promise.all([
       fetchParcelEvents(parcel.trackingCode),
       fetchEntityPhotos('parcels', parcel.trackingCode).catch(() => []),
@@ -506,6 +545,38 @@ export function AdminDashboardView() {
     setSelectedEvents(evts);
     setSelectedParcelPhotos(photos);
   };
+
+  const closeParcelDetail = () => {
+    setSelectedParcel(null);
+    navigateWithHistory({
+      params: {
+        section: section === 'dashboard' ? null : section,
+      },
+    });
+  };
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const nextSec = readAdminSectionFromUrl();
+      setSection(nextSec);
+      const parcelCode = (new URLSearchParams(window.location.search).get('parcel') || '').trim().toUpperCase();
+      if (!parcelCode) {
+        setSelectedParcel(null);
+      } else {
+        const match = parcels.find((p) => p.trackingCode === parcelCode);
+        if (match && selectedParcel?.trackingCode !== match.trackingCode) {
+          void openParcelDetail(match, { syncHistory: false });
+        }
+      }
+    };
+
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener(URL_SYNC_EVENT, syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener(URL_SYNC_EVENT, syncFromUrl);
+    };
+  }, [parcels, selectedParcel]);
 
   // KPIs
   const kpis = useMemo(() => {
@@ -1537,7 +1608,7 @@ export function AdminDashboardView() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setSection(item.id)}
+              onClick={() => navigateSection(item.id)}
               className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors min-h-[44px] ${
                 section === item.id
                   ? 'bg-emerald-700 text-white'
@@ -3306,7 +3377,7 @@ export function AdminDashboardView() {
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedParcel(null)}
+                onClick={closeParcelDetail}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />

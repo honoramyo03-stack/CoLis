@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -43,6 +43,7 @@ import {
   resolveOptionLabel,
 } from '../types/logistics';
 import { compressImageFile } from '../utils/imageCompress';
+import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 
 export function AgentMobileView() {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, effectiveAgencyId, catalogOptions } = useAuth();
@@ -55,6 +56,8 @@ export function AgentMobileView() {
   const [codeQuery, setCodeQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [activeParcel, setActiveParcel] = useState<Parcel | null>(null);
+  const activeParcelCodeRef = useRef<string>('');
+  activeParcelCodeRef.current = activeParcel?.trackingCode || '';
   const [scanMethod, setScanMethod] = useState<ScanMethod>('manual');
   const [labelParcel, setLabelParcel] = useState<Parcel | null>(null);
   const [printMovements, setPrintMovements] = useState<{
@@ -122,7 +125,11 @@ export function AgentMobileView() {
     };
   }, [parcels]);
 
-  const handleLookup = async (rawCode: string, method: ScanMethod = 'manual') => {
+  const handleLookup = async (
+    rawCode: string,
+    method: ScanMethod = 'manual',
+    options?: { syncHistory?: boolean }
+  ) => {
     const clean = rawCode.trim().toUpperCase();
     if (!clean) return;
     setScanMethod(method);
@@ -136,12 +143,37 @@ export function AgentMobileView() {
       setSignatureData('');
       setActionNote('');
       setPinInput('');
+      if (options?.syncHistory !== false) {
+        navigateWithHistory({ params: { parcel: found.trackingCode } });
+      }
       pushNotification(`Colis ${found.trackingCode} prêt pour pointage.`, 'info');
     } else {
       setActiveParcel(null);
       pushNotification(`Colis introuvable : ${clean}`, 'warning');
     }
   };
+
+  useEffect(() => {
+    const syncParcelFromUrl = () => {
+      if (!firebaseUser || !staffAllowed) return;
+      const params = new URLSearchParams(window.location.search);
+      const code = (params.get('parcel') || '').trim().toUpperCase();
+      if (!code) {
+        setActiveParcel(null);
+        return;
+      }
+      if (activeParcelCodeRef.current === code) return;
+      void handleLookup(code, 'manual', { syncHistory: false });
+    };
+
+    syncParcelFromUrl();
+    window.addEventListener('popstate', syncParcelFromUrl);
+    window.addEventListener(URL_SYNC_EVENT, syncParcelFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncParcelFromUrl);
+      window.removeEventListener(URL_SYNC_EVENT, syncParcelFromUrl);
+    };
+  }, [firebaseUser, staffAllowed, parcels.length]);
 
   const handleOpenMovementsPdf = async (parcel: Parcel) => {
     const evts = await fetchParcelEvents(parcel.trackingCode);
@@ -192,6 +224,7 @@ export function AgentMobileView() {
       );
       setActiveParcel(null);
       setCodeQuery('');
+      navigateWithHistory({ params: {}, replace: true });
       await loadOperationalData();
     } catch (err) {
       console.error('Checkpoint update error:', err);

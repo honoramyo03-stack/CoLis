@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { Parcel, formatDateTime, formatMGA, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, resolveOptionLabel } from '../types/logistics';
+import { generateBarcodeSvgDataUrl, generateQrPngDataUrl, generateQrSvgDataUrl } from '../utils/labelMedia';
 import { downloadParcelLabelPdf } from '../utils/pdfExport';
 import { buildParcelQrPayload } from '../utils/qrPayload';
 
@@ -14,9 +15,33 @@ interface ParcelLabelModalProps {
 export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
   const { catalogOptions } = useAuth();
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const qrPayload = buildParcelQrPayload(parcel, catalogOptions);
-  const qrUrl = `/api/labels/${encodeURIComponent(parcel.trackingCode)}/qrcode.svg?payload=${encodeURIComponent(qrPayload)}`;
-  const barcodeUrl = `/api/labels/${encodeURIComponent(parcel.trackingCode)}/barcode.svg`;
+  const [qrUrl, setQrUrl] = useState<string>('');
+
+  const qrPayload = useMemo(() => buildParcelQrPayload(parcel, catalogOptions), [parcel, catalogOptions]);
+  const barcodeUrl = useMemo(
+    () => generateBarcodeSvgDataUrl(parcel.trackingCode, { height: 54, showText: true }),
+    [parcel.trackingCode]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const svgUrl = await generateQrSvgDataUrl(qrPayload);
+        if (!cancelled) setQrUrl(svgUrl);
+      } catch {
+        try {
+          const pngUrl = await generateQrPngDataUrl(qrPayload);
+          if (!cancelled) setQrUrl(pngUrl);
+        } catch {
+          if (!cancelled) setQrUrl('');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [qrPayload]);
 
   const handlePrint = () => {
     document.body.setAttribute('data-printing-modal', 'true');
@@ -111,12 +136,15 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                 <div className="text-slate-500 tabular-nums">Créé le : {formatDateTime(parcel.createdAt)}</div>
               </div>
               <div className="shrink-0 bg-white p-1.5 border border-slate-200 rounded-lg text-center">
-                <img
-                  src={qrUrl}
-                  alt={`QR Code ${parcel.trackingCode}`}
-                  className="w-28 h-28 object-contain mx-auto"
-                  referrerPolicy="no-referrer"
-                />
+                {qrUrl ? (
+                  <img
+                    src={qrUrl}
+                    alt={`QR Code ${parcel.trackingCode}`}
+                    className="w-28 h-28 object-contain mx-auto"
+                  />
+                ) : (
+                  <div className="w-28 h-28 bg-slate-100 animate-pulse rounded mx-auto" />
+                )}
                 <div className="text-[10px] text-slate-500 mt-1">Fiche complète QR</div>
               </div>
             </div>
@@ -126,21 +154,22 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                 src={barcodeUrl}
                 alt={`Code-barres ${parcel.trackingCode}`}
                 className="max-w-full h-16 object-contain"
-                referrerPolicy="no-referrer"
               />
             </div>
           </div>
         </div>
 
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 no-print shrink-0">
-          <a
-            href={qrUrl}
-            download={`${parcel.trackingCode}-qr.svg`}
-            className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg min-h-[40px]"
-          >
-            <Download className="w-3.5 h-3.5" />
-            QR SVG
-          </a>
+          {qrUrl && (
+            <a
+              href={qrUrl}
+              download={`${parcel.trackingCode}-qr.svg`}
+              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg min-h-[40px]"
+            >
+              <Download className="w-3.5 h-3.5" />
+              QR SVG
+            </a>
+          )}
           <a
             href={barcodeUrl}
             download={`${parcel.trackingCode}-barcode.svg`}
