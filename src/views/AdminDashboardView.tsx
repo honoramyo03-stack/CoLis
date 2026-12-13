@@ -128,6 +128,7 @@ import {
 } from '../types/logistics';
 import { downloadAdminReportPdf } from '../utils/pdfExport';
 import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
+import { buildRoutePreviewStops } from '../utils/transitRoute';
 
 type AdminSection =
   | 'dashboard'
@@ -678,6 +679,12 @@ export function AdminDashboardView() {
     )?.multiplier;
     return calculateTariffPrice(activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared, customMult);
   }, [activeCreateTariff, cWeight, cDims, cMode, cFragile, cDeclared, catalogOptions]);
+
+  const createRoutePreview = useMemo(() => {
+    const originAg = agencies.find((a) => a.id === cOrigin);
+    const destAg = agencies.find((a) => a.id === cDest);
+    return buildRoutePreviewStops(originAg, destAg, agencies, checkpoints);
+  }, [agencies, checkpoints, cOrigin, cDest]);
 
   const openCreateParcelModal = () => {
     setEditingParcel(null);
@@ -3696,6 +3703,19 @@ export function AdminDashboardView() {
                   options={agencies.map((a) => ({ value: a.id, label: a.name }))}
                 />
               </div>
+              {createRoutePreview.length > 0 && (
+                <div className="sm:col-span-3 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-emerald-800">Points de transit prévus :</span>
+                  {createRoutePreview.map((stop, idx) => (
+                    <React.Fragment key={`${stop.id}-${idx}`}>
+                      <span className="font-medium">{stop.city}</span>
+                      {idx < createRoutePreview.length - 1 && (
+                        <span className="text-emerald-600" aria-hidden="true">→</span>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
               <div
                 className={
                   vehicles.filter((v) => v.isActive !== false || v.id === cVehicleId).length <= 3

@@ -14,10 +14,16 @@ import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { SignaturePad } from '../components/SignaturePad';
+import {
+  CUSTOM_TRANSIT_VALUE,
+  TransitPointSelector,
+  resolveSelectedTransitTarget,
+} from '../components/TransitPointSelector';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import {
   fetchAgencies,
+  fetchCheckpoints,
   fetchParcelByCode,
   fetchParcelEvents,
   fetchParcels,
@@ -27,7 +33,7 @@ import {
 } from '../services/logisticsService';
 import {
   Agency,
-  NEXT_AGENT_STEP,
+  Checkpoint,
   PARCEL_STATUS_META,
   Parcel,
   ParcelEvent,
@@ -44,11 +50,13 @@ import {
 } from '../types/logistics';
 import { compressImageFile } from '../utils/imageCompress';
 import { navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
+import { buildParcelTransitRoute, resolveAgentNextAction } from '../utils/transitRoute';
 
 export function AgentMobileView() {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, effectiveAgencyId, catalogOptions } = useAuth();
   const { pushNotification } = useNotification();
   const [agencies, setAgencies] = useState<Agency[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [loading, setLoading] = useState(false);
@@ -56,6 +64,7 @@ export function AgentMobileView() {
   const [codeQuery, setCodeQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [activeParcel, setActiveParcel] = useState<Parcel | null>(null);
+  const [activeEvents, setActiveEvents] = useState<ParcelEvent[]>([]);
   const activeParcelCodeRef = useRef<string>('');
   activeParcelCodeRef.current = activeParcel?.trackingCode || '';
   const [scanMethod, setScanMethod] = useState<ScanMethod>('manual');
@@ -66,6 +75,8 @@ export function AgentMobileView() {
   } | null>(null);
 
   // Action sheet state
+  const [selectedTransitStopId, setSelectedTransitStopId] = useState('');
+  const [customTransitText, setCustomTransitText] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [actionNote, setActionNote] = useState('');
   const [deliveryPhoto, setDeliveryPhoto] = useState('');
@@ -84,12 +95,14 @@ export function AgentMobileView() {
     if (!firebaseUser || !staffAllowed) return;
     setLoading(true);
     try {
-      const [ag, vh, px] = await Promise.all([
+      const [ag, cp, vh, px] = await Promise.all([
         fetchAgencies(),
+        fetchCheckpoints().catch(() => [] as Checkpoint[]),
         fetchVehicles().catch(() => [] as Vehicle[]),
         fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions),
       ]);
       setAgencies(ag);
+      setCheckpoints(cp);
       setVehicles(vh);
       setParcels(px);
     } catch (err) {
@@ -112,6 +125,20 @@ export function AgentMobileView() {
     () => agencies.find((a) => a.id === effectiveAgencyId) || agencies[0],
     [agencies, effectiveAgencyId]
   );
+
+  const transitRoute = useMemo(() => {
+    if (!activeParcel) return null;
+    return buildParcelTransitRoute(activeParcel, agencies, checkpoints, activeEvents);
+  }, [activeParcel, agencies, checkpoints, activeEvents]);
+
+  useEffect(() => {
+    if (!transitRoute) return;
+    if (selectedTransitStopId === CUSTOM_TRANSIT_VALUE) return;
+    const currentSelection = transitRoute.stops.find((s) => s.id === selectedTransitStopId);
+    if (!currentSelection || currentSelection.isPassed) {
+      setSelectedTransitStopId(transitRoute.defaultStop?.id || '');
+    }
+  }, [transitRoute, selectedTransitStopId]);
 
   const stats = useMemo(() => {
     const active = parcels.filter((p) => !p.isArchived);
@@ -137,6 +164,10 @@ export function AgentMobileView() {
     const found = localMatch || (await fetchParcelByCode(clean));
     if (found) {
       setActiveParcel(found);
+      setActiveEvents([]);
+      const initialRoute = buildParcelTransitRoute(found, agencies, checkpoints, []);
+      setSelectedTransitStopId(initialRoute.defaultStop?.id || '');
+      setCustomTransitText('');
       setSelectedVehicleId(found.assignedVehicleId || '');
       setPaymentUpdate(found.paymentStatus);
       setDeliveryPhoto('');
@@ -147,8 +178,16 @@ export function AgentMobileView() {
         navigateWithHistory({ params: { parcel: found.trackingCode } });
       }
       pushNotification(`Colis ${found.trackingCode} prêt pour pointage.`, 'info');
+      void fetchParcelEvents(found.trackingCode)
+        .then((evts) => {
+          if (activeParcelCodeRef.current === found.trackingCode) {
+            setActiveEvents(evts);
+          }
+        })
+        .catch(() => undefined);
     } else {
       setActiveParcel(null);
+      setActiveEvents([]);
       pushNotification(`Colis introuvable : ${clean}`, 'warning');
     }
   };
@@ -160,6 +199,7 @@ export function AgentMobileView() {
       const code = (params.get('parcel') || '').trim().toUpperCase();
       if (!code) {
         setActiveParcel(null);
+        setActiveEvents([]);
         return;
       }
       if (activeParcelCodeRef.current === code) return;
@@ -180,7 +220,26 @@ export function AgentMobileView() {
     setPrintMovements({ parcel, events: evts });
   };
 
-  const handleStatusUpdate = async (targetStatus: ParcelStatus) => {
+  const resolvedTransit = useMemo(() => {
+    if (!transitRoute) {
+      return { target: null, blockedMatch: null, error: null };
+    }
+    return resolveSelectedTransitTarget(
+      transitRoute.stops,
+      selectedTransitStopId,
+      customTransitText,
+      currentAgency
+        ? { id: currentAgency.id, name: currentAgency.name, city: currentAgency.city }
+        : undefined
+    );
+  }, [transitRoute, selectedTransitStopId, customTransitText, currentAgency]);
+
+  const dynamicNextStep = useMemo(() => {
+    if (!activeParcel) return null;
+    return resolveAgentNextAction(activeParcel, resolvedTransit.target);
+  }, [activeParcel, resolvedTransit.target]);
+
+  const handleStatusUpdate = async (targetStatus: ParcelStatus, fallbackNote?: string) => {
     if (!firebaseUser || !activeParcel) return;
     if (targetStatus === 'livre' && !canDeliverParcel) {
       pushNotification("Votre profil ne dispose pas de la responsabilité « Confirmer livraison finale ».", 'warning');
@@ -190,6 +249,14 @@ export function AgentMobileView() {
       pushNotification('Aucune agence enregistrée. Demandez à l’administration d’ajouter au moins une agence.', 'warning');
       return;
     }
+    if (resolvedTransit.error) {
+      pushNotification(resolvedTransit.error, 'warning', true);
+      return;
+    }
+    if (!resolvedTransit.target) {
+      pushNotification('Sélectionnez ou saisissez un point de transit valide.', 'warning');
+      return;
+    }
     if (profile?.pinCode && targetStatus === 'livre' && pinInput !== profile.pinCode) {
       pushNotification('Code PIN agent incorrect ou manquant pour confirmer la livraison finale.', 'warning', true);
       return;
@@ -197,11 +264,12 @@ export function AgentMobileView() {
 
     setSavingUpdate(true);
     const veh = vehicles.find((v) => v.id === selectedVehicleId);
+    const chosenPoint = resolvedTransit.target;
     try {
       await updateParcelCheckpoint(
         activeParcel,
         targetStatus,
-        { id: currentAgency.id, name: currentAgency.name, city: currentAgency.city },
+        { id: chosenPoint.id, name: chosenPoint.name, city: chosenPoint.city },
         {
           uid: firebaseUser.uid,
           displayName: profile?.displayName || firebaseUser.displayName || 'Agent',
@@ -210,7 +278,7 @@ export function AgentMobileView() {
         },
         {
           scanMethod,
-          note: actionNote || PARCEL_STATUS_META[targetStatus].label,
+          note: actionNote || fallbackNote || PARCEL_STATUS_META[targetStatus].label,
           vehicleId: veh?.id ?? activeParcel.assignedVehicleId,
           vehiclePlate: veh?.plateNumber ?? activeParcel.assignedVehiclePlate,
           deliveryPhotoDataUrl: deliveryPhoto || undefined,
@@ -219,10 +287,11 @@ export function AgentMobileView() {
         }
       );
       pushNotification(
-        `Colis ${activeParcel.trackingCode} mis à jour : ${PARCEL_STATUS_META[targetStatus].shortLabel}`,
+        `Colis ${activeParcel.trackingCode} mis à jour (${chosenPoint.city}) : ${PARCEL_STATUS_META[targetStatus].shortLabel}`,
         'success'
       );
       setActiveParcel(null);
+      setActiveEvents([]);
       setCodeQuery('');
       navigateWithHistory({ params: {}, replace: true });
       await loadOperationalData();
@@ -285,8 +354,6 @@ export function AgentMobileView() {
       </div>
     );
   }
-
-  const nextStep = activeParcel ? NEXT_AGENT_STEP[activeParcel.status] : undefined;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5">
@@ -411,6 +478,17 @@ export function AgentMobileView() {
             </div>
           ) : (
             <div className="space-y-4">
+              {transitRoute && (
+                <TransitPointSelector
+                  stops={transitRoute.stops}
+                  selectedStopId={selectedTransitStopId}
+                  customPointText={customTransitText}
+                  onSelectStopId={setSelectedTransitStopId}
+                  onChangeCustomPointText={setCustomTransitText}
+                  disabled={savingUpdate}
+                />
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">Véhicule associé</label>
@@ -456,7 +534,7 @@ export function AgentMobileView() {
                 />
               </div>
 
-              {nextStep?.next === 'livre' && (
+              {dynamicNextStep?.nextStatus === 'livre' && (
                 canDeliverParcel ? (
                   <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
                     <div className="text-xs font-bold text-slate-900">Preuve de livraison finale</div>
@@ -505,30 +583,30 @@ export function AgentMobileView() {
 
               {/* Primary 1-Tap Action + Quick Incident Buttons */}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                {nextStep && (nextStep.next !== 'livre' || canDeliverParcel) && (
+                {dynamicNextStep && (dynamicNextStep.nextStatus !== 'livre' || canDeliverParcel) && (
                   <button
                     type="button"
-                    disabled={savingUpdate}
-                    onClick={() => void handleStatusUpdate(nextStep.next)}
-                    className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold rounded-xl min-h-[48px]"
+                    disabled={savingUpdate || Boolean(resolvedTransit.error)}
+                    onClick={() => void handleStatusUpdate(dynamicNextStep.nextStatus, dynamicNextStep.defaultNote)}
+                    className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl min-h-[48px]"
                   >
                     <Truck className="w-4 h-4" />
-                    {savingUpdate ? 'Validation...' : nextStep.label}
+                    {savingUpdate ? 'Validation...' : dynamicNextStep.label}
                   </button>
                 )}
                 <button
                   type="button"
-                  disabled={savingUpdate}
+                  disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
                   onClick={() => void handleStatusUpdate('en_retard')}
-                  className="py-3 px-4 bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-semibold rounded-xl min-h-[48px]"
+                  className="py-3 px-4 bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
                 >
                   Signaler retard
                 </button>
                 <button
                   type="button"
-                  disabled={savingUpdate}
+                  disabled={savingUpdate || Boolean(resolvedTransit.blockedMatch)}
                   onClick={() => void handleStatusUpdate('signale_perdu')}
-                  className="py-3 px-4 bg-rose-50 border border-rose-300 text-rose-900 hover:bg-rose-100 text-xs font-semibold rounded-xl min-h-[48px]"
+                  className="py-3 px-4 bg-rose-50 border border-rose-300 text-rose-900 hover:bg-rose-100 disabled:opacity-50 text-xs font-semibold rounded-xl min-h-[48px]"
                 >
                   Signaler incident
                 </button>

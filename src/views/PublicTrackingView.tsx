@@ -22,6 +22,7 @@ import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintMod
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import { getNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
+import { buildRoutePreviewStops } from '../utils/transitRoute';
 import {
   createDispute,
   createParcel,
@@ -340,6 +341,12 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
     () => calculateTariffPrice(reqTariff, reqWeight, '35x25x20', reqMode, reqFragile, 0, reqCustomMult),
     [reqTariff, reqWeight, reqMode, reqFragile, reqCustomMult]
   );
+
+  const reqRoutePreview = useMemo(() => {
+    const originAg = agencies.find((a) => a.id === reqOriginId);
+    const destAg = agencies.find((a) => a.id === reqDestId);
+    return buildRoutePreviewStops(originAg, destAg, agencies, checkpoints);
+  }, [agencies, checkpoints, reqOriginId, reqDestId]);
 
   const handleCreateClientRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1252,6 +1259,19 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                   selectClassName="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg min-h-[42px]"
                 />
               </div>
+              {reqRoutePreview.length > 0 && (
+                <div className="sm:col-span-2 lg:col-span-3 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-emerald-800">Points de transit prévus :</span>
+                  {reqRoutePreview.map((stop, idx) => (
+                    <React.Fragment key={`${stop.id}-${idx}`}>
+                      <span className="font-medium">{stop.city}</span>
+                      {idx < reqRoutePreview.length - 1 && (
+                        <span className="text-emerald-600" aria-hidden="true">→</span>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Nom expéditeur</label>
                 <input
