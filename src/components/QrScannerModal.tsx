@@ -5,6 +5,7 @@ import { Camera, ExternalLink, ImagePlus, QrCode, RefreshCw, Upload, X } from 'l
 interface QrScannerModalProps {
   onDetected: (trackingCode: string, method: 'qr' | 'barcode') => void;
   onClose: () => void;
+  continuous?: boolean;
 }
 
 function extractTrackingCode(raw: string): string {
@@ -18,11 +19,34 @@ function extractTrackingCode(raw: string): string {
   } catch {
     // Fallback to raw code extraction
   }
-  const dailyMatch = trimmed.match(/\b[0-9]{6}-[0-9]{4}\b/);
-  if (dailyMatch) return dailyMatch[0];
-  const match = trimmed.match(/TC-[0-9]{4}-[A-Z0-9]{4,10}/i);
+  const pieceMatch = trimmed.match(/\b[0-9]{6}-[0-9]{4}(?:-[0-9]{1,2})?\b/);
+  if (pieceMatch) return pieceMatch[0];
+  const match = trimmed.match(/TC-[0-9]{4}-[A-Z0-9]{4,10}(?:-[0-9]{1,2})?/i);
   if (match) return match[0].toUpperCase();
   return trimmed.toUpperCase();
+}
+
+function playScanFeedback() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(60);
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 920;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.08);
+    }
+  } catch {
+    // audio optional
+  }
 }
 
 async function loadDrawableImage(
@@ -70,13 +94,16 @@ function boostContrast(data: Uint8ClampedArray): Uint8ClampedArray {
   return out;
 }
 
-export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
+export function QrScannerModal({ onDetected, onClose, continuous = false }: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraFileRef = useRef<HTMLInputElement | null>(null);
   const galleryFileRef = useRef<HTMLInputElement | null>(null);
   const onDetectedRef = useRef(onDetected);
   const detectedOnceRef = useRef(false);
+  const cooldownMapRef = useRef<Map<string, number>>(new Map());
+  const continuousRef = useRef(continuous);
+  continuousRef.current = continuous;
 
   useEffect(() => {
     onDetectedRef.current = onDetected;
@@ -87,6 +114,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
   const [scanningPhoto, setScanningPhoto] = useState(false);
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
   const [manualInput, setManualInput] = useState('');
+  const [scannedList, setScannedList] = useState<string[]>([]);
 
   const isInIframe = typeof window !== 'undefined' && (() => {
     try {
@@ -97,8 +125,19 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
   })();
 
   const emitDetected = useCallback((code: string, method: 'qr' | 'barcode') => {
-    if (detectedOnceRef.current) return;
-    detectedOnceRef.current = true;
+    if (!continuousRef.current) {
+      if (detectedOnceRef.current) return;
+      detectedOnceRef.current = true;
+      playScanFeedback();
+      onDetectedRef.current(code, method);
+      return;
+    }
+    const now = Date.now();
+    const last = cooldownMapRef.current.get(code) || 0;
+    if (now - last < 2200) return;
+    cooldownMapRef.current.set(code, now);
+    playScanFeedback();
+    setScannedList((prev) => (prev[0] === code ? prev : [code, ...prev.filter((c) => c !== code)].slice(0, 20)));
     onDetectedRef.current(code, method);
   }, []);
 
@@ -260,9 +299,11 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
                 if (hits.length > 0 && hits[0].rawValue) {
                   const code = extractTrackingCode(hits[0].rawValue);
                   const method = hits[0].format === 'qr_code' ? 'qr' : 'barcode';
-                  if (stream) stream.getTracks().forEach((t) => t.stop());
                   emitDetected(code, method);
-                  return;
+                  if (!continuousRef.current) {
+                    if (stream) stream.getTracks().forEach((t) => t.stop());
+                    return;
+                  }
                 }
               } catch {
                 // Fall through to jsQR
@@ -282,15 +323,17 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
                   inversionAttempts: 'attemptBoth',
                 });
                 if (qr?.data) {
-                  if (stream) stream.getTracks().forEach((t) => t.stop());
                   emitDetected(extractTrackingCode(qr.data), 'qr');
-                  return;
+                  if (!continuousRef.current) {
+                    if (stream) stream.getTracks().forEach((t) => t.stop());
+                    return;
+                  }
                 }
               }
             }
           }
 
-          if (active && !detectedOnceRef.current) {
+          if (active && (!detectedOnceRef.current || continuousRef.current)) {
             timerId = window.setTimeout(() => {
               void scanLoop();
             }, 110);
@@ -339,7 +382,9 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
             <Camera className="w-5 h-5 text-emerald-700" />
-            <h3 className="text-base font-bold text-slate-900">Scanner QR ou Code-barres</h3>
+            <h3 className="text-base font-bold text-slate-900">
+              {continuous ? 'Scanner en rafale' : 'Scanner QR ou Code-barres'}
+            </h3>
           </div>
           <button
             type="button"
@@ -462,6 +507,29 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
               Valider
             </button>
           </form>
+
+          {continuous && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">Codes scannés en rafale</span>
+                <span className="font-mono font-bold text-emerald-700">{scannedList.length}</span>
+              </div>
+              {scannedList.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {scannedList.map((code) => (
+                    <span
+                      key={code}
+                      className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[11px] font-semibold"
+                    >
+                      {code}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500">Présentez chaque étiquette devant la caméra — bip + vibration à chaque lecture.</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

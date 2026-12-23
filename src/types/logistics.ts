@@ -388,6 +388,11 @@ export interface Customer {
   isBlocked: boolean;
   blockReason?: string;
   notes?: string;
+  isB2B?: boolean;
+  companyName?: string;
+  nifStat?: string;
+  b2bDiscountPercent?: number;
+  monthlyBilling?: boolean;
   photoCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -430,6 +435,14 @@ export interface Parcel {
   internalComments?: string;
   disputeStatus?: DisputeStatus;
   isArchived?: boolean;
+  departureId?: string;
+  scannedPieces?: number[];
+  arrivedAtAgencyAt?: string;
+  storageFeePerDayMGA?: number;
+  returnStatus?: 'aucun' | 'demande' | 'en_retour' | 'retourne';
+  paidAmountMGA?: number;
+  remainingAmountMGA?: number;
+  paymentReference?: string;
   photoCount?: number;
   createdByUid: string;
   createdAt?: unknown;
@@ -549,7 +562,12 @@ export type VaultEntityType =
   | 'activity_log'
   | 'photo_batch'
   | 'catalog_option'
-  | 'portal_access';
+  | 'portal_access'
+  | 'departure'
+  | 'road_advisory'
+  | 'vehicle_expense'
+  | 'cash_handover'
+  | 'fraud_alert';
 
 export interface VaultArchiveRecord {
   id: string;
@@ -716,7 +734,7 @@ export function formatMGA(amount: number): string {
   return `${Math.round(amount).toLocaleString('fr-FR')} Ar`;
 }
 
-function parseToDate(ts: unknown): Date | null {
+export function parseToDate(ts: unknown): Date | null {
   if (!ts) return null;
   let date: Date;
   if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
@@ -808,3 +826,206 @@ export function calculateTariffPrice(
   }
   return Math.round(total / 500) * 500;
 }
+
+// --- Extensions: Departures, Road Advisories, Live GPS, Finance, Fraud, Ratings, Partial Payments ---
+
+export type DepartureStatus = 'planifie' | 'embarquement' | 'parti' | 'arrive' | 'retarde' | 'annule';
+
+export const DEPARTURE_STATUS_META: Record<
+  DepartureStatus,
+  { label: string; tone: 'neutral' | 'amber' | 'emerald' | 'crimson' }
+> = {
+  planifie: { label: 'Programmé', tone: 'neutral' },
+  embarquement: { label: 'Embarquement ouvert', tone: 'emerald' },
+  parti: { label: 'En route', tone: 'amber' },
+  arrive: { label: 'Arrivé', tone: 'emerald' },
+  retarde: { label: 'Retardé', tone: 'amber' },
+  annule: { label: 'Annulé', tone: 'crimson' },
+};
+
+export interface ScheduledDeparture {
+  id: string;
+  code?: string;
+  originAgencyId?: string;
+  originAgencyName?: string;
+  originCity: string;
+  destinationAgencyId?: string;
+  destinationAgencyName?: string;
+  destinationCity: string;
+  departureDate: string; // YYYY-MM-DD
+  departureTime: string; // HH:mm
+  cutoffTime?: string; // HH:mm
+  estimatedDurationHours?: number;
+  vehicleId?: string;
+  vehiclePlate?: string;
+  vehicleLabel?: string;
+  capacityKg: number;
+  bookedKg: number;
+  bookedParcels: number;
+  transportMode?: TransportMode;
+  status: DepartureStatus;
+  publicNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type RoadStatus = 'fluide' | 'ralenti' | 'bac_suspendu' | 'route_coupee';
+
+export const ROAD_STATUS_META: Record<
+  RoadStatus,
+  { label: string; tone: 'emerald' | 'amber' | 'crimson'; shortLabel: string }
+> = {
+  fluide: { label: 'Fluide / Praticable', shortLabel: 'Fluide', tone: 'emerald' },
+  ralenti: { label: 'Ralenti (boue / pluie)', shortLabel: 'Ralenti', tone: 'amber' },
+  bac_suspendu: { label: 'Bac suspendu', shortLabel: 'Bac suspendu', tone: 'crimson' },
+  route_coupee: { label: 'Route coupée', shortLabel: 'Coupée', tone: 'crimson' },
+};
+
+export interface RoadAdvisory {
+  id: string;
+  segmentLabel: string;
+  fromCity: string;
+  toCity: string;
+  status: RoadStatus;
+  extraDelayHours: number;
+  weatherNote?: string;
+  message?: string;
+  updatedByName?: string;
+  updatedAt?: unknown;
+}
+
+export interface VehicleLocation {
+  vehicleId: string;
+  plateNumber: string;
+  vehicleLabel?: string;
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  heading?: number;
+  status: 'en_route' | 'arret' | 'pause';
+  updatedAt?: unknown;
+}
+
+export type ExpenseCategory = 'carburant' | 'bac' | 'manutention' | 'reparation' | 'peage' | 'autre';
+
+export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  carburant: 'Carburant',
+  bac: 'Traversée Bac',
+  manutention: 'Manutention',
+  reparation: 'Réparation / Entretien',
+  peage: 'Péage / Taxe',
+  autre: 'Autre dépense',
+};
+
+export interface VehicleExpense {
+  id: string;
+  vehicleId: string;
+  vehiclePlate: string;
+  departureId?: string;
+  category: ExpenseCategory;
+  amountMGA: number;
+  description?: string;
+  expenseDate: string;
+  createdByUid: string;
+  createdByName?: string;
+  createdAt?: unknown;
+}
+
+export type CashHandoverStatus = 'soumis' | 'valide' | 'ecart_signale';
+
+export interface CashHandover {
+  id: string;
+  dateKey: string;
+  agencyId?: string;
+  agencyName: string;
+  agentUid: string;
+  agentName: string;
+  expectedAmountMGA: number;
+  declaredAmountMGA: number;
+  discrepancyMGA: number;
+  note?: string;
+  status: CashHandoverStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FraudAlertType =
+  | 'pickup_code_bypass'
+  | 'paid_parcel_cancelled'
+  | 'cash_discrepancy'
+  | 'severe_delay'
+  | 'other';
+
+export const FRAUD_ALERT_LABELS: Record<FraudAlertType, string> = {
+  pickup_code_bypass: 'Contournement code retrait',
+  paid_parcel_cancelled: 'Colis payé annulé',
+  cash_discrepancy: 'Écart de caisse',
+  severe_delay: 'Retard sévère',
+  other: 'Anomalie détectée',
+};
+
+export interface FraudAlert {
+  id: string;
+  type: FraudAlertType;
+  severity: 'low' | 'medium' | 'high';
+  targetCode: string;
+  actorUid?: string;
+  actorName?: string;
+  description: string;
+  status: 'ouvert' | 'en_examen' | 'resolu';
+  resolutionNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DeliveryRating {
+  id: string;
+  trackingCode: string;
+  authorUid: string;
+  authorName?: string;
+  stars: number;
+  comment?: string;
+  createdAt?: unknown;
+}
+
+export interface ParcelPayment {
+  id: string;
+  trackingCode: string;
+  amountMGA: number;
+  method: PaymentMethod;
+  reference?: string;
+  note?: string;
+  actorUid: string;
+  actorName?: string;
+  createdAt?: unknown;
+}
+
+export const FREE_STORAGE_DAYS = 3;
+export const DEFAULT_STORAGE_FEE_PER_DAY_MGA = 1000;
+
+export function computeStorageFees(parcel: Parcel): {
+  daysInAgency: number;
+  billableDays: number;
+  feeMGA: number;
+  isOverdue: boolean;
+} {
+  if (parcel.status !== 'arrive_agence' && parcel.status !== 'en_livraison') {
+    return { daysInAgency: 0, billableDays: 0, feeMGA: 0, isOverdue: false };
+  }
+  const refDate = parseToDate(parcel.arrivedAtAgencyAt) || parseToDate(parcel.updatedAt);
+  if (!refDate) return { daysInAgency: 0, billableDays: 0, feeMGA: 0, isOverdue: false };
+  const diffDays = Math.floor((Date.now() - refDate.getTime()) / (1000 * 60 * 60 * 24));
+  const daysInAgency = Math.max(0, diffDays);
+  const billableDays = Math.max(0, daysInAgency - FREE_STORAGE_DAYS);
+  const rate = Number(parcel.storageFeePerDayMGA || DEFAULT_STORAGE_FEE_PER_DAY_MGA);
+  return {
+    daysInAgency,
+    billableDays,
+    feeMGA: billableDays * rate,
+    isOverdue: billableDays > 0,
+  };
+}
+

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, LogIn, LogOut, ScanLine, ShieldCheck, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { I18nProvider, LanguageToggle, useI18n } from './contexts/I18nContext';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { AdaptiveChoiceField } from './components/AdaptiveChoiceField';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -20,6 +21,7 @@ import {
   isStaffRole,
   resolveOptionLabel,
 } from './types/logistics';
+import { downloadCahierDesChargesPdf } from './utils/cahierDesChargesPdf';
 
 function formatClockWithSeconds(now: Date): string {
   return now.toLocaleTimeString('fr-FR', {
@@ -72,6 +74,7 @@ function MainShell() {
     clearAuthError,
   } = useAuth();
 
+  const { t, setScope } = useI18n();
   const [agencies, setAgencies] = useState<Agency[]>([]);
 
   const isSuperOrAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
@@ -91,6 +94,10 @@ function MainShell() {
         ? 'admin'
         : 'agent'
       : portalMode;
+
+  useEffect(() => {
+    setScope(activeViewMode);
+  }, [activeViewMode, setScope]);
 
   const canAccessAgentPortal =
     !firebaseUser ||
@@ -130,20 +137,21 @@ function MainShell() {
                 onClick={() => navigatePortal('/')}
                 className="py-1 border-b-2 border-transparent hover:text-slate-900 whitespace-nowrap transition-colors"
               >
-                Suivi public
+                {t('public_tracking')}
               </button>
             </nav>
           ) : (
             <div className="hidden sm:block text-xs text-slate-500 whitespace-nowrap">
-              Suivi colis Antananarivo — Toamasina — Mananara Nord
+              {t('brand_subtitle')}
             </div>
           )}
 
-          {/* Zone 3: Single primary action + optional PWA install button */}
+          {/* Zone 3: Language toggle, optional PWA install button & primary action */}
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageToggle />
             <PWAInstallButton />
             {!authReady ? (
-              <span className="text-xs text-slate-400 whitespace-nowrap">Chargement...</span>
+              <span className="text-xs text-slate-400 whitespace-nowrap">{t('loading')}</span>
             ) : firebaseUser ? (
               <button
                 type="button"
@@ -151,7 +159,7 @@ function MainShell() {
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Déconnexion</span>
+                <span>{t('logout')}</span>
               </button>
             ) : (
               <button
@@ -161,7 +169,7 @@ function MainShell() {
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>{signInLoading ? 'Connexion...' : 'Connexion'}</span>
+                <span>{signInLoading ? t('loading') : t('login')}</span>
               </button>
             )}
           </div>
@@ -172,7 +180,7 @@ function MainShell() {
       {portalMode === 'public' && (canAccessAgentPortal || canAccessAdminPortal) && (
         <div className="bg-slate-100/80 border-b border-slate-200 no-print">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-600 font-medium">Accès rapides :</span>
+            <span className="text-slate-600 font-medium">{t('quick_access')}</span>
             <div className="flex flex-wrap items-center gap-2">
               {canAccessAgentPortal && (
                 <button
@@ -181,7 +189,7 @@ function MainShell() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
                 >
                   <ScanLine className="w-3.5 h-3.5" />
-                  Espace Agent
+                  {t('agent_space')}
                 </button>
               )}
               {canAccessAdminPortal && (
@@ -191,7 +199,7 @@ function MainShell() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors min-h-[34px]"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  Espace Admin
+                  {t('admin_space')}
                 </button>
               )}
             </div>
@@ -290,7 +298,16 @@ function MainShell() {
       <footer className="border-t border-slate-200 bg-white mt-12 no-print">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span>TanaColis Madagascar · Axe Antananarivo – Toamasina – Mananara Nord</span>
-          <span>Suivi colis par points de contrôle</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={downloadCahierDesChargesPdf}
+              className="font-medium text-emerald-700 hover:underline"
+            >
+              Cahier des charges (PDF)
+            </button>
+            <span>Suivi colis par points de contrôle</span>
+          </div>
         </div>
       </footer>
 
@@ -303,11 +320,13 @@ function MainShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <NotificationProvider>
-          <MainShell />
-        </NotificationProvider>
-      </AuthProvider>
+      <I18nProvider>
+        <AuthProvider>
+          <NotificationProvider>
+            <MainShell />
+          </NotificationProvider>
+        </AuthProvider>
+      </I18nProvider>
     </ErrorBoundary>
   );
 }

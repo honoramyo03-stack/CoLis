@@ -8,8 +8,15 @@ import {
   signOut as firebaseSignOut,
   User,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { doc, enableNetwork, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleAuthProvider,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../lib/firebase';
 import {
   ensureDefaultPortalAccess,
   fetchCatalogOptions,
@@ -22,6 +29,32 @@ import { CatalogOption, Permission, UserProfile, UserRole } from '../types/logis
 import { ensureInitialNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 
 const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'honoramyo01@gmail.com';
+const PROFILE_CACHE_PREFIX = 'tanacolis_profile_cache_v1_';
+
+function readCachedProfile(uid: string): UserProfile | null {
+  try {
+    const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    return parsed && parsed.uid === uid ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(profile: UserProfile): void {
+  try {
+    const safe: UserProfile = {
+      ...profile,
+      createdAt: undefined,
+      updatedAt: undefined,
+      lastLoginAt: undefined,
+    };
+    window.localStorage.setItem(`${PROFILE_CACHE_PREFIX}${profile.uid}`, JSON.stringify(safe));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export type PortalMode = 'public' | 'agent' | 'admin';
 
@@ -151,22 +184,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const isBootstrapSuper =
       user.email?.toLowerCase() === BOOTSTRAP_SUPER_ADMIN_EMAIL && user.emailVerified;
 
+    const cached = readCachedProfile(user.uid);
+    if (cached) {
+      setProfile(cached);
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!cached && isBootstrapSuper) {
+        setProfile({
+          uid: user.uid,
+          email: (user.email || BOOTSTRAP_SUPER_ADMIN_EMAIL).toLowerCase(),
+          displayName: user.displayName || 'Super Admin',
+          phone: user.phoneNumber || '',
+          role: 'super_admin',
+          agencyId: '',
+          agencyName: '',
+          status: 'active',
+          pinCode: '1234',
+          lastDevice: detectDeviceLabel(),
+        });
+      }
+      return;
+    }
+
     if (isBootstrapSuper) {
-      await ensureDefaultPortalAccess();
+      void ensureDefaultPortalAccess();
     }
 
     let resolvedPortalRole: 'agent' | 'admin' | null = null;
     if (activePortalKey && !isBootstrapSuper && user.emailVerified) {
-      const portalCfg = await fetchPortalAccess(activePortalKey);
-      if (portalCfg && portalCfg.enabled) {
-        resolvedPortalRole = portalCfg.role;
+      try {
+        const portalCfg = await fetchPortalAccess(activePortalKey);
+        if (portalCfg && portalCfg.enabled) {
+          resolvedPortalRole = portalCfg.role;
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          console.warn('Portal access lookup warning:', err);
+        }
       }
     }
 
-    const staffInvite =
-      !isBootstrapSuper && user.emailVerified && user.email
-        ? await fetchStaffInviteForEmail(user.email)
-        : null;
+    let staffInvite = null;
+    if (!isBootstrapSuper && user.emailVerified && user.email) {
+      try {
+        staffInvite = await fetchStaffInviteForEmail(user.email);
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          console.warn('Staff invite lookup warning:', err);
+        }
+      }
+    }
 
     try {
       const snap = await getDoc(userRef);
@@ -206,7 +274,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         };
         await setDoc(userRef, newProfile);
-        setProfile({ ...newProfile, createdAt: new Date(), updatedAt: new Date() });
+        const hydrated = { ...newProfile, createdAt: new Date(), updatedAt: new Date() };
+        setProfile(hydrated);
+        writeCachedProfile(hydrated);
         void recordToVault('user', user.uid, 'create', newProfile as unknown as Record<string, unknown>, {
           actorUid: user.uid,
           actorName: newProfile.displayName,
@@ -230,7 +300,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          setProfile({ ...existing, role: 'super_admin', lastDevice: device });
+          const nextProfile = { ...existing, role: 'super_admin' as UserRole, lastDevice: device };
+          setProfile(nextProfile);
+          writeCachedProfile(nextProfile);
         } else if (existing.role === 'client' && staffInvite && staffInvite.status === 'active') {
           const inviteUpdates: Record<string, unknown> = {
             role: staffInvite.role,
@@ -293,10 +365,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          setProfile({ ...existing, lastDevice: device });
+          const nextProfile = { ...existing, lastDevice: device };
+          setProfile(nextProfile);
+          writeCachedProfile(nextProfile);
         }
       }
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        console.warn('Firestore hors-ligne temporairement lors de la synchro du profil :', user.uid);
+        if (!cached && isBootstrapSuper) {
+          const fallbackProfile: UserProfile = {
+            uid: user.uid,
+            email: (user.email || BOOTSTRAP_SUPER_ADMIN_EMAIL).toLowerCase(),
+            displayName: user.displayName || 'Super Admin',
+            phone: user.phoneNumber || '',
+            role: 'super_admin',
+            agencyId: '',
+            agencyName: '',
+            status: 'active',
+            pinCode: '1234',
+            lastDevice: detectDeviceLabel(),
+          };
+          setProfile(fallbackProfile);
+          writeCachedProfile(fallbackProfile);
+        }
+        return;
+      }
       handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
     }
   };
@@ -338,7 +432,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setAuthReady(true);
     });
-    return unsubscribe;
+    const handleOnline = () => {
+      void enableNetwork(db).catch(() => {});
+      const u = auth.currentUser;
+      if (u) {
+        const current = detectPortalFromLocation();
+        void syncUserProfile(u, current.portalKey);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      unsubscribe();
+    };
   }, []);
 
   const navigatePortal = (path: '/' | '/agent-rn5' | '/admin-rn5') => {

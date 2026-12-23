@@ -8,6 +8,7 @@ import {
   PARCEL_STATUS_META,
   TrackingPublic,
   TrackingPublicEvent,
+  VehicleLocation,
   formatDateTime,
 } from '../types/logistics';
 import {
@@ -24,6 +25,7 @@ interface CorridorGeoMapProps {
   agencies: Agency[];
   fallbackOriginCity?: string;
   fallbackDestCity?: string;
+  vehicleLocations?: VehicleLocation[];
 }
 
 interface ResolvedRouteNode {
@@ -97,6 +99,7 @@ export function CorridorGeoMap({
   agencies,
   fallbackOriginCity,
   fallbackDestCity,
+  vehicleLocations = [],
 }: CorridorGeoMapProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -520,9 +523,39 @@ export function CorridorGeoMap({
       marker.bindPopup(popupHtml);
     });
 
+    // Live GPS Vehicle Markers (public zero-PII positions)
+    vehicleLocations.forEach((loc) => {
+      if (typeof loc.lat !== 'number' || typeof loc.lng !== 'number') return;
+      const bg = loc.status === 'en_route' ? '#047857' : loc.status === 'pause' ? '#D97706' : '#334155';
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [34, 34],
+        iconAnchor: [17, 17],
+        popupAnchor: [0, -18],
+        html: `<div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;inset:0;border-radius:9999px;border:2px solid ${bg};background:${bg}22;"></span>
+          <div style="width:24px;height:24px;border-radius:9999px;background:${bg};border:2px solid #fff;box-shadow:0 2px 6px rgba(15,23,42,0.3);display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:800;">
+            GPS
+          </div>
+        </div>`,
+      });
+      const speedTxt = loc.speedKmh ? `${Math.round(loc.speedKmh)} km/h` : 'À l’arrêt';
+      const labelTxt = loc.vehicleLabel ? escapeHtml(loc.vehicleLabel) : 'Véhicule RN5';
+      const m = L.marker([loc.lat, loc.lng], { icon, zIndexOffset: 1000 }).addTo(layerGroup);
+      m.bindPopup(`
+        <div style="font-family:'DM Sans',sans-serif;min-width:165px;">
+          <div style="font-size:10px;font-weight:700;color:${bg};text-transform:uppercase;">Position GPS en direct</div>
+          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-top:2px;">${escapeHtml(loc.plateNumber)}</div>
+          <div style="font-size:11px;color:#475569;">${labelTxt}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:4px;">Vitesse : ${escapeHtml(speedTxt)}</div>
+          <div style="font-size:10px;color:#94a3b8;margin-top:2px;">MàJ : ${escapeHtml(formatDateTime(loc.updatedAt))}</div>
+        </div>
+      `);
+    });
+
     fitMapToNodes(map, routeNodes);
     map.invalidateSize();
-  }, [routeNodes, strokeColor, hasParcelActive, fitMapToNodes]);
+  }, [routeNodes, strokeColor, hasParcelActive, fitMapToNodes, vehicleLocations]);
 
   const currentNode = routeNodes.find((n) => n.isCurrent);
   const originNode = routeNodes[0];
@@ -626,6 +659,12 @@ export function CorridorGeoMap({
           <span className="w-3 h-3 rounded-full bg-slate-900 inline-block" />
           Destination finale (F)
         </span>
+        {vehicleLocations.length > 0 && (
+          <span className="inline-flex items-center gap-2 text-emerald-800 font-semibold">
+            <span className="w-3 h-3 rounded-full bg-emerald-700 inline-block" />
+            {vehicleLocations.length} véhicule(s) GPS en direct
+          </span>
+        )}
       </div>
     </section>
   );

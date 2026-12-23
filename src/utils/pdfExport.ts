@@ -671,3 +671,115 @@ export function downloadCashClosurePdf(params: {
   const dayStr = new Date().toISOString().slice(0, 10);
   savePdfBlob(doc, `caisse-tanacolis-${dayStr}.pdf`);
 }
+
+export function downloadB2BInvoicePdf(params: {
+  invoiceNumber: string;
+  companyName: string;
+  contactName: string;
+  contactPhone: string;
+  nifStat?: string;
+  monthLabel: string;
+  discountPercent: number;
+  parcels: Parcel[];
+}): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
+  let y = 16;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(15, 23, 42);
+  doc.text('TanaColis - Facture B2B mensuelle', margin, y);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  y += 5.5;
+  doc.text(cleanPdfText(`N° ${params.invoiceNumber} · Periode : ${params.monthLabel}`), margin, y);
+  doc.text(cleanPdfText(`Edite le : ${formatDateTime(new Date())}`), pageWidth - margin, y, {
+    align: 'right',
+  });
+
+  y += 8;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, pageWidth - margin * 2, 22, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(cleanPdfText(params.companyName || params.contactName), margin + 4, y + 7);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(cleanPdfText(`Contact : ${params.contactName} (${params.contactPhone})`), margin + 4, y + 13);
+  if (params.nifStat) {
+    doc.text(cleanPdfText(`NIF / STAT : ${params.nifStat}`), margin + 4, y + 18.5);
+  }
+  doc.text(cleanPdfText(`Remise Pro : ${params.discountPercent}%`), pageWidth - margin - 4, y + 13, {
+    align: 'right',
+  });
+
+  y += 28;
+  const drawHeader = (topY: number) => {
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, topY, pageWidth - margin * 2, 7.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Code', margin + 2, topY + 5);
+    doc.text('Trajet', margin + 32, topY + 5);
+    doc.text('Destinataire', margin + 96, topY + 5);
+    doc.text('Poids', margin + 138, topY + 5);
+    doc.text('Montant', margin + 158, topY + 5);
+    return topY + 10;
+  };
+
+  y = drawHeader(y);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+
+  let subtotal = 0;
+  for (const p of params.parcels) {
+    if (y > pageHeight - 36) {
+      doc.addPage();
+      y = 16;
+      y = drawHeader(y);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+    }
+    const price = Number(p.priceMGA) || 0;
+    subtotal += price;
+    doc.setTextColor(15, 23, 42);
+    doc.text(cleanPdfText(p.trackingCode), margin + 2, y);
+    doc.text(cleanPdfText(`${p.originAgencyName} -> ${p.destinationAgencyName}`).slice(0, 34), margin + 32, y);
+    doc.text(cleanPdfText(p.recipientName).slice(0, 24), margin + 96, y);
+    doc.text(`${p.weightKg} kg`, margin + 138, y);
+    doc.text(cleanPdfText(formatMGA(price)), margin + 158, y);
+    y += 6;
+  }
+
+  const discountAmount = Math.round((subtotal * Math.max(0, params.discountPercent)) / 100);
+  const netTotal = Math.max(0, subtotal - discountAmount);
+
+  y += 6;
+  doc.setDrawColor(203, 213, 225);
+  doc.line(margin + 110, y, pageWidth - margin, y);
+  y += 6;
+  doc.setFontSize(9);
+  doc.text(cleanPdfText(`Sous-total (${params.parcels.length} colis) :`), margin + 110, y);
+  doc.text(cleanPdfText(formatMGA(subtotal)), pageWidth - margin, y, { align: 'right' });
+  y += 6;
+  doc.text(cleanPdfText(`Remise B2B (${params.discountPercent}%) :`), margin + 110, y);
+  doc.text(cleanPdfText(`- ${formatMGA(discountAmount)}`), pageWidth - margin, y, { align: 'right' });
+  y += 7;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(4, 120, 87);
+  doc.text('NET A PAYER :', margin + 110, y);
+  doc.text(cleanPdfText(formatMGA(netTotal)), pageWidth - margin, y, { align: 'right' });
+
+  savePdfBlob(doc, `facture-b2b-${cleanPdfText(params.invoiceNumber)}.pdf`);
+}
+

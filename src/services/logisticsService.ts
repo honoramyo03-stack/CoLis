@@ -18,7 +18,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, getProvisioningAuth, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  getProvisioningAuth,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../lib/firebase';
 import {
   ActivityLog,
   Agency,
@@ -249,6 +256,7 @@ export async function savePortalAccess(portal: Omit<PortalAccess, 'updatedAt'>):
 }
 
 export async function ensureDefaultPortalAccess(): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
     for (const p of DEFAULT_PORTAL_ACCESS) {
       const ref = doc(db, 'portalAccess', p.id);
@@ -261,7 +269,11 @@ export async function ensureDefaultPortalAccess(): Promise<void> {
       }
     }
   } catch (error) {
-    console.error('Portal access bootstrap check:', error);
+    if (isFirestoreOfflineError(error)) {
+      console.warn('Portal access bootstrap skipped (client temporarily offline).');
+      return;
+    }
+    console.warn('Portal access bootstrap check:', error);
   }
 }
 
@@ -1718,7 +1730,7 @@ export async function fetchDisputes(isStaff: boolean, uid: string): Promise<Disp
 export async function createDispute(
   input: { trackingCode: string; reporterName: string; reporterPhone: string; reason: string; description: string },
   uid: string
-): Promise<void> {
+): Promise<string> {
   const id = makeId('LIT');
   try {
     const payload = {
@@ -1741,6 +1753,7 @@ export async function createDispute(
       actorName: payload.reporterName,
       summary: `Litige ${payload.trackingCode} : ${payload.reason}`,
     });
+    return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `disputes/${id}`);
   }

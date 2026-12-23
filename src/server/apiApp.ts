@@ -97,6 +97,7 @@ export function createApiApp() {
     const channel = body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
     const recipientPhone = typeof body?.recipientPhone === 'string' ? body.recipientPhone.trim().slice(0, 32) : '';
     const statusLabel = typeof body?.statusLabel === 'string' ? body.statusLabel.trim().slice(0, 120) : 'Mise à jour';
+    const pickupCode = typeof body?.pickupCode === 'string' ? body.pickupCode.trim().slice(0, 12) : '';
 
     if (!trackingCode || !recipientPhone) {
       res.status(400).json({ error: 'Paramètres trackingCode et recipientPhone requis.' });
@@ -105,7 +106,8 @@ export function createApiApp() {
 
     const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
     const trackingUrl = `${baseUrl}/?track=${encodeURIComponent(trackingCode)}`;
-    const messagePreview = `TanaColis : Votre colis ${trackingCode} est désormais "${statusLabel}". Suivi direct : ${trackingUrl}`;
+    const pickupSuffix = pickupCode ? ` Code retrait confidentiel : ${pickupCode}.` : '';
+    const messagePreview = `TanaColis : Votre colis ${trackingCode} est désormais "${statusLabel}".${pickupSuffix} Suivi direct : ${trackingUrl}`;
     const whatsappDeepLink = `https://wa.me/${recipientPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(messagePreview)}`;
 
     res.status(202).json({
@@ -144,7 +146,35 @@ export function createApiApp() {
       payerPhone,
       status: 'pending_ussd_validation',
       ussdHint: operator === 'mvola' ? '#111*1#' : operator === 'orange_money' ? '#144#' : '#444#',
-      merchantConfigured: Boolean(process.env.MVOLA_MERCHANT_KEY || process.env.ORANGE_MONEY_KEY),
+      merchantConfigured: Boolean(process.env.MVOLA_MERCHANT_KEY || process.env.ORANGE_MONEY_KEY || process.env.AIRTEL_MONEY_KEY),
+    });
+  });
+
+  app.post('/api/v1/payments/mobile-money/verify', (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const trackingCode = sanitizeTrackingCode(String(body?.trackingCode || ''));
+    const operator = String(body?.operator || '');
+    const reference = typeof body?.reference === 'string' ? body.reference.trim().slice(0, 80) : '';
+
+    if (!trackingCode || !['mvola', 'orange_money', 'airtel_money'].includes(operator) || reference.length < 4) {
+      res.status(400).json({ error: 'Référence Mobile Money invalide.' });
+      return;
+    }
+
+    const merchantConfigured = Boolean(
+      process.env.MVOLA_MERCHANT_KEY || process.env.ORANGE_MONEY_KEY || process.env.AIRTEL_MONEY_KEY
+    );
+
+    res.json({
+      trackingCode,
+      operator,
+      reference,
+      merchantConfigured,
+      status: merchantConfigured ? 'pending_provider_check' : 'recorded_manual_verification',
+      message: merchantConfigured
+        ? 'Connecteur marchand configuré : vérification opérateur initiée.'
+        : 'Référence enregistrée localement (les clés API marchands MVola / Orange / Airtel ne sont pas encore configurées sur le serveur).',
+      checkedAt: new Date().toISOString(),
     });
   });
 

@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
   CheckCircle2,
   Clock,
   Copy,
+  Image as ImageIcon,
   KeyRound,
   MapPin,
   MessageSquare,
@@ -13,6 +15,7 @@ import {
   Printer,
   Search,
   ShieldAlert,
+  Star,
   Truck,
   X,
 } from 'lucide-react';
@@ -21,8 +24,19 @@ import { CorridorGeoMap } from '../components/CorridorGeoMap';
 import { CorridorMapSvg } from '../components/CorridorMapSvg';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
+import { PublicDeparturesPanel, RoadAdvisoryBanner } from '../components/PublicDeparturesPanel';
 import { useAuth } from '../contexts/AuthContext';
+import { useI18n } from '../contexts/I18nContext';
 import { useNotification } from '../contexts/NotificationContext';
+import {
+  fetchDeliveryRatings,
+  fetchDepartures,
+  fetchRoadAdvisories,
+  fetchVehicleLocations,
+  requestBrowserNotificationPermission,
+  submitDeliveryRating,
+  uploadDisputePhotos,
+} from '../services/extensionsService';
 import { buildParcelAlertMessage, buildWhatsAppUrl } from '../utils/clientAlert';
 import { getNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 import { buildRoutePreviewStops } from '../utils/transitRoute';
@@ -41,28 +55,34 @@ import {
 import {
   Agency,
   Checkpoint,
+  DeliveryRating,
   Dispute,
   PARCEL_STATUS_META,
   Parcel,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   PaymentMethod,
+  RoadAdvisory,
+  ScheduledDeparture,
   TRANSPORT_MODE_LABELS,
   Tariff,
   TrackingPublic,
   TrackingPublicEvent,
   TransportMode,
+  VehicleLocation,
   buildMergedOptionList,
   calculateTariffPrice,
+  computeStorageFees,
   formatDateTime,
   formatMGA,
   resolveOptionLabel,
 } from '../types/logistics';
 
-type PublicSubTab = 'track' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels';
+type PublicSubTab = 'track' | 'departures' | 'prices' | 'tariffs' | 'agencies' | 'my_parcels';
 
 const VALID_PUBLIC_TABS: readonly PublicSubTab[] = [
   'track',
+  'departures',
   'prices',
   'tariffs',
   'agencies',
@@ -97,6 +117,7 @@ interface PublicTrackingViewProps {
 
 export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewProps) {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, catalogOptions, openLoginModal } = useAuth();
+  const { t } = useI18n();
   const { pushNotification } = useNotification();
   const initialRoute = useMemo(() => readClientRouteFromUrl(), []);
   const [subTab, setSubTab] = useState<PublicSubTab>(initialRoute.tab);
@@ -117,8 +138,19 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const [agencies, setAgencies] = useState<Agency[]>([]);
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [tariffs, setTariffs] = useState<Tariff[]>([]);
+  const [departures, setDepartures] = useState<ScheduledDeparture[]>([]);
+  const [roadAdvisories, setRoadAdvisories] = useState<RoadAdvisory[]>([]);
+  const [vehicleLocations, setVehicleLocations] = useState<VehicleLocation[]>([]);
   const [myParcels, setMyParcels] = useState<Parcel[]>([]);
   const [myDisputes, setMyDisputes] = useState<Dispute[]>([]);
+  const [myRatings, setMyRatings] = useState<DeliveryRating[]>([]);
+  const [proofParcel, setProofParcel] = useState<Parcel | null>(null);
+  const [ratingTarget, setRatingTarget] = useState<string | null>(null);
+  const [ratingStars, setRatingStars] = useState(5);
+  const [ratingComment, setRatingComment] = useState('');
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
 
   const todayDateKey = useMemo(() => getTodayDateKey(), []);
 
@@ -154,17 +186,24 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const [disputeReason, setDisputeReason] = useState('Retard anormal sur le trajet');
   const [disputeDesc, setDisputeDesc] = useState('');
   const [disputePhone, setDisputePhone] = useState('');
+  const [disputePhotos, setDisputePhotos] = useState<PendingPhotoItem[]>([]);
 
   useEffect(() => {
     void (async () => {
-      const [ag, tf, cp] = await Promise.all([
+      const [ag, tf, cp, deps, advs, locs] = await Promise.all([
         fetchAgencies(),
         fetchTariffs(),
         fetchCheckpoints().catch(() => []),
+        fetchDepartures().catch(() => []),
+        fetchRoadAdvisories().catch(() => []),
+        fetchVehicleLocations().catch(() => []),
       ]);
       setAgencies(ag);
       setTariffs(tf);
       setCheckpoints(cp);
+      setDepartures(deps);
+      setRoadAdvisories(advs);
+      setVehicleLocations(locs);
       if (ag.length > 0) {
         const firstId = ag[0].id;
         const lastId = ag[ag.length - 1].id;
@@ -181,9 +220,11 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
       setReqSenderName(profile?.displayName || firebaseUser.displayName || '');
       void fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions).then(setMyParcels).catch(() => {});
       void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
+      void fetchDeliveryRatings(false, firebaseUser.uid).then(setMyRatings).catch(() => {});
     } else {
       setMyParcels([]);
       setMyDisputes([]);
+      setMyRatings([]);
     }
   }, [firebaseUser, profile, effectiveRole, effectivePermissions]);
 
@@ -412,7 +453,7 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const handleDisputeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !tracking) return;
-    await createDispute(
+    const disputeId = await createDispute(
       {
         trackingCode: tracking.trackingCode,
         reporterName: profile?.displayName || firebaseUser.displayName || 'Client',
@@ -422,10 +463,46 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
       },
       firebaseUser.uid
     );
+    if (disputePhotos.length > 0 && typeof disputeId === 'string') {
+      await uploadDisputePhotos(disputeId, disputePhotos, firebaseUser.uid).catch(() => {});
+    }
     pushNotification('Votre réclamation a bien été transmise au service client TanaColis.', 'success');
     setDisputeDesc('');
+    setDisputePhotos([]);
     setShowDisputeForm(false);
     void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
+  };
+
+  const handleEnableBrowserAlerts = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      pushNotification('Alertes navigateur activées.', 'success');
+    } else if (res === 'denied') {
+      pushNotification('Notifications bloquées dans les paramètres du navigateur.', 'warning');
+    } else {
+      pushNotification('Notifications non prises en charge sur ce navigateur.', 'info');
+    }
+  };
+
+  const handleSubmitRating = async (trackingCode: string) => {
+    if (!firebaseUser) return;
+    try {
+      const saved = await submitDeliveryRating({
+        trackingCode,
+        authorUid: firebaseUser.uid,
+        authorName: profile?.displayName || firebaseUser.displayName || 'Client',
+        stars: ratingStars,
+        comment: ratingComment,
+      });
+      setMyRatings((prev) => [...prev.filter((r) => r.trackingCode !== trackingCode), saved]);
+      setRatingTarget(null);
+      setRatingComment('');
+      setRatingStars(5);
+      pushNotification(t('rating_thanks'), 'success');
+    } catch {
+      pushNotification("Impossible d'enregistrer la note.", 'error');
+    }
   };
 
   const copyTrackingLink = () => {
@@ -508,11 +585,12 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
           {/* Segmented Sub-navigation */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             {[
-              { id: 'track', label: 'Suivi colis' },
-              { id: 'prices', label: "Prix d'envoi" },
-              { id: 'tariffs', label: 'Simulateur tarif' },
-              { id: 'agencies', label: 'Agences' },
-              { id: 'my_parcels', label: 'Mes envois' },
+              { id: 'track', label: t('tab_track') },
+              { id: 'departures', label: t('tab_departures') },
+              { id: 'prices', label: t('tab_prices') },
+              { id: 'tariffs', label: t('tab_estimate') },
+              { id: 'agencies', label: t('tab_agencies') },
+              { id: 'my_parcels', label: t('tab_my_parcels') },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -531,21 +609,35 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
         </div>
       </section>
 
+      {/* TAB: Public Departures & Road Advisories */}
+      {subTab === 'departures' && (
+        <PublicDeparturesPanel departures={departures} advisories={roadAdvisories} />
+      )}
+
       {/* TAB 1: Tracking Result */}
       {subTab === 'track' && (
         <section className="space-y-6">
           {!searchedCode && !loading && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <h2 className="text-base font-bold text-slate-900">
-                  Points de contrôle du réseau
-                </h2>
-                <span className="text-xs text-slate-500">
-                  {(checkpoints.filter((c) => c.isActive !== false).length || agencies.filter((a) => a.isActive !== false).length)} point(s) configuré(s)
-                </span>
+            <>
+              <RoadAdvisoryBanner advisories={roadAdvisories} />
+              <PublicDeparturesPanel
+                departures={departures}
+                advisories={roadAdvisories}
+                compact
+                onViewAll={() => navigateTab('departures')}
+              />
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h2 className="text-base font-bold text-slate-900">
+                    Points de contrôle du réseau
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    {(checkpoints.filter((c) => c.isActive !== false).length || agencies.filter((a) => a.isActive !== false).length)} point(s) configuré(s)
+                  </span>
+                </div>
+                <CorridorMapSvg progress={0} checkpoints={checkpoints} agencies={agencies} />
               </div>
-              <CorridorMapSvg progress={0} checkpoints={checkpoints} agencies={agencies} />
-            </div>
+            </>
           )}
 
           {searchedCode && !loading && !tracking && (
@@ -624,6 +716,20 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                     <Copy className="w-4 h-4" />
                     {copied ? 'Lien copié' : 'Copier le lien'}
                   </button>
+                  {notifPerm !== 'unsupported' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnableBrowserAlerts()}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-xl min-h-[44px] border ${
+                        notifPerm === 'granted'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Bell className="w-4 h-4" />
+                      {notifPerm === 'granted' ? t('alerts_enabled') : t('enable_alerts')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -725,6 +831,17 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                       className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                     />
                   </div>
+                  <MultiPhotoUploader
+                    label="Photos justificatives (max 5, facultatif)"
+                    existingPhotos={[]}
+                    pendingPhotos={disputePhotos}
+                    removedExistingIds={[]}
+                    onAddPending={(items) => setDisputePhotos((prev) => [...prev, ...items].slice(0, 5))}
+                    onRemovePending={(tempId) =>
+                      setDisputePhotos((prev) => prev.filter((p) => p.tempId !== tempId))
+                    }
+                    onToggleRemoveExisting={() => {}}
+                  />
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
@@ -1114,55 +1231,148 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
                       : '';
                     const shareWaUrl = showPickupCode ? buildWhatsAppUrl(p.recipientPhone, shareMsg) : null;
 
+                    const storageInfo = computeStorageFees(p);
+                    const existingRating = myRatings.find((r) => r.trackingCode === p.trackingCode);
+                    const hasProof = Boolean(p.deliveryPhotoDataUrl || p.recipientSignatureDataUrl);
+
                     return (
-                      <div key={p.trackingCode} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <span className="font-mono font-bold text-sm text-slate-900">{p.trackingCode}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{p.originAgencyName} → {p.destinationAgencyName}</span>
-                            {showPickupCode && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-bold">
-                                <KeyRound className="w-3 h-3" />
-                                Code retrait : {p.pickupCode}
+                      <div key={p.trackingCode} className="py-4 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span className="font-mono font-bold text-sm text-slate-900">{p.trackingCode}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{p.originAgencyName} → {p.destinationAgencyName}</span>
+                              {showPickupCode && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-bold">
+                                  <KeyRound className="w-3 h-3" />
+                                  Code retrait : {p.pickupCode}
+                                </span>
+                              )}
+                              {storageInfo.isOverdue && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                  Magasinage : +{formatMGA(storageInfo.feeMGA)} ({storageInfo.daysInAgency}j)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-sm text-slate-700 mt-0.5">
+                              {p.contentDescription} · {PARCEL_STATUS_META[p.status]?.label}
+                              {p.parcelCount > 1 && Array.isArray(p.scannedPieces) && (
+                                <span className="text-xs text-emerald-700 font-semibold ml-2">
+                                  ({p.scannedPieces.length}/{p.parcelCount} pièces pointées)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                            {hasProof && (
+                              <button
+                                type="button"
+                                onClick={() => setProofParcel(p)}
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-3 py-1.5 rounded-lg min-h-[36px]"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                {t('delivery_proof')}
+                              </button>
+                            )}
+                            {p.status === 'livre' && !existingRating && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRatingTarget(ratingTarget === p.trackingCode ? null : p.trackingCode);
+                                  setRatingStars(5);
+                                  setRatingComment('');
+                                }}
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 px-3 py-1.5 rounded-lg min-h-[36px]"
+                              >
+                                <Star className="w-3.5 h-3.5" />
+                                {t('rate_delivery')}
+                              </button>
+                            )}
+                            {existingRating && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-1.5 rounded-lg">
+                                <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                                {existingRating.stars}/5
                               </span>
                             )}
-                          </div>
-                          <div className="text-sm text-slate-700 mt-0.5">
-                            {p.contentDescription} · {PARCEL_STATUS_META[p.status]?.label}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                          {shareWaUrl && (
-                            <a
-                              href={shareWaUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-3 py-1.5 rounded-lg min-h-[36px]"
+                            {shareWaUrl && (
+                              <a
+                                href={shareWaUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-3 py-1.5 rounded-lg min-h-[36px]"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                Envoyer code
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenMovementsPrintForCode(p.trackingCode)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg min-h-[36px]"
                             >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                              Envoyer code
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenMovementsPrintForCode(p.trackingCode)}
-                            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg min-h-[36px]"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            PDF
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCodeInput(p.trackingCode);
-                              void performLookup(p.trackingCode, { syncHistory: true });
-                            }}
-                            className="text-xs font-semibold text-emerald-700 hover:underline min-h-[36px] px-2"
-                          >
-                            Suivre ce colis
-                          </button>
+                              <Printer className="w-3.5 h-3.5" />
+                              PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCodeInput(p.trackingCode);
+                                void performLookup(p.trackingCode, { syncHistory: true });
+                              }}
+                              className="text-xs font-semibold text-emerald-700 hover:underline min-h-[36px] px-2"
+                            >
+                              Suivre ce colis
+                            </button>
+                          </div>
                         </div>
+
+                        {ratingTarget === p.trackingCode && (
+                          <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-4 space-y-3">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900">{t('rate_delivery')} :</span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => setRatingStars(n)}
+                                    className="p-1"
+                                    aria-label={`${n} étoiles`}
+                                  >
+                                    <Star
+                                      className={`w-5 h-5 ${
+                                        n <= ratingStars ? 'fill-amber-500 text-amber-500' : 'text-slate-300'
+                                      }`}
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <input
+                              value={ratingComment}
+                              onChange={(e) => setRatingComment(e.target.value)}
+                              placeholder="Commentaire facultatif (rapidité, état du colis, accueil)..."
+                              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setRatingTarget(null)}
+                                className="px-3 py-1.5 text-xs text-slate-600"
+                              >
+                                Annuler
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSubmitRating(p.trackingCode)}
+                                className="px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                              >
+                                {t('submit_rating')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -1229,7 +1439,55 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
         agencies={agencies}
         fallbackOriginCity={fallbackOriginCity}
         fallbackDestCity={fallbackDestCity}
+        vehicleLocations={vehicleLocations}
       />
+
+      {/* Delivery Proof Modal (Authenticated Owner) */}
+      {proofParcel && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">{t('delivery_proof')}</h3>
+                <p className="text-xs font-mono text-slate-500">{proofParcel.trackingCode}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofParcel(null)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="text-xs text-slate-600">
+                Horodatage : <strong className="text-slate-900">{formatDateTime(proofParcel.updatedAt)}</strong>
+              </div>
+              {proofParcel.deliveryPhotoDataUrl && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700">Photo de remise</div>
+                  <img
+                    src={proofParcel.deliveryPhotoDataUrl}
+                    alt={`Preuve de livraison ${proofParcel.trackingCode}`}
+                    className="w-full max-h-64 object-contain rounded-xl border border-slate-200 bg-slate-50"
+                  />
+                </div>
+              )}
+              {proofParcel.recipientSignatureDataUrl && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700">Signature du destinataire</div>
+                  <img
+                    src={proofParcel.recipientSignatureDataUrl}
+                    alt={`Signature ${proofParcel.trackingCode}`}
+                    className="w-full h-32 object-contain rounded-xl border border-slate-200 bg-white"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Client New Shipment Request Pop-up Modal */}
       {showNewRequest && firebaseUser && (

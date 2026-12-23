@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   Building2,
+  Calendar,
   Camera,
   Check,
   Copy,
@@ -38,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { AdminExtensionsPanel } from '../components/AdminExtensionsPanel';
 import { AuthChoicePanel } from '../components/LoginModal';
 import { MadagascarCitySelect } from '../components/MadagascarCitySelect';
 import { MultiPhotoUploader, PendingPhotoItem } from '../components/MultiPhotoUploader';
@@ -45,6 +47,7 @@ import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { useAuth } from '../contexts/AuthContext';
 import { NotificationTone, useNotification } from '../contexts/NotificationContext';
+import { fetchDisputePhotos } from '../services/extensionsService';
 import {
   archiveOrDeleteParcel,
   createParcel,
@@ -129,6 +132,7 @@ import {
   resolveOptionLabel,
 } from '../types/logistics';
 import { downloadAdminReportPdf, downloadCashClosurePdf } from '../utils/pdfExport';
+import { downloadCahierDesChargesPdf } from '../utils/cahierDesChargesPdf';
 import {
   buildParcelAlertMessage,
   buildSmsUrl,
@@ -140,6 +144,7 @@ import { buildRoutePreviewStops } from '../utils/transitRoute';
 type AdminSection =
   | 'dashboard'
   | 'parcels'
+  | 'extensions'
   | 'agents'
   | 'agencies'
   | 'vehicles'
@@ -151,6 +156,7 @@ type AdminSection =
 const VALID_ADMIN_SECTIONS: readonly AdminSection[] = [
   'dashboard',
   'parcels',
+  'extensions',
   'agents',
   'agencies',
   'vehicles',
@@ -189,6 +195,8 @@ export function AdminDashboardView() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [disputes, setDisputes] = useState<Dispute[]>([]);
+  const [disputePhotosMap, setDisputePhotosMap] = useState<Record<string, EntityPhoto[]>>({});
+  const [loadingDisputePhotosId, setLoadingDisputePhotosId] = useState<string | null>(null);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [portalAccessList, setPortalAccessList] = useState<PortalAccess[]>([]);
   const [copiedPortalId, setCopiedPortalId] = useState<string | null>(null);
@@ -1341,6 +1349,15 @@ export function AdminDashboardView() {
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'dashboard', label: 'Tableau de bord', icon: <BarChart3 className="w-4 h-4" />, visible: true },
     { id: 'parcels', label: 'Gestion des colis', icon: <Package className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_parcels', catalogOptions, effectivePermissions) },
+    {
+      id: 'extensions',
+      label: 'Départs & Pro RN5',
+      icon: <Calendar className="w-4 h-4" />,
+      visible:
+        hasPermission(effectiveRole, 'manage_parcels', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions) ||
+        hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions),
+    },
     { id: 'agents', label: 'Agents & Rôles', icon: <UserCheck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions) },
     { id: 'agencies', label: 'Agences', icon: <Building2 className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_agencies', catalogOptions, effectivePermissions) },
     { id: 'vehicles', label: 'Véhicules', icon: <Truck className="w-4 h-4" />, visible: hasPermission(effectiveRole, 'manage_vehicles', catalogOptions, effectivePermissions) },
@@ -3292,6 +3309,14 @@ export function AdminDashboardView() {
                     <Download className="w-3.5 h-3.5" />
                     Télécharger PDF
                   </button>
+                  <button
+                    type="button"
+                    onClick={downloadCahierDesChargesPdf}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-xl min-h-[40px]"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Cahier des charges PDF
+                  </button>
                 </div>
               </div>
 
@@ -3559,6 +3584,41 @@ export function AdminDashboardView() {
                               </span>
                             </div>
                             <p className="text-sm text-slate-800">{d.description}</p>
+                            <div className="pt-1">
+                              {disputePhotosMap[d.id] ? (
+                                disputePhotosMap[d.id].length === 0 ? (
+                                  <span className="text-[11px] text-slate-500">Aucune photo jointe.</span>
+                                ) : (
+                                  <div className="flex flex-wrap gap-2 mt-1">
+                                    {disputePhotosMap[d.id].map((ph) => (
+                                      <img
+                                        key={ph.id}
+                                        src={ph.dataUrl}
+                                        alt={ph.fileName || 'Photo litige'}
+                                        className="h-20 w-20 rounded-lg border border-slate-200 object-cover"
+                                      />
+                                    ))}
+                                  </div>
+                                )
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={loadingDisputePhotosId === d.id}
+                                  onClick={() => {
+                                    setLoadingDisputePhotosId(d.id);
+                                    void fetchDisputePhotos(d.id)
+                                      .then((rows) => {
+                                        setDisputePhotosMap((prev) => ({ ...prev, [d.id]: rows }));
+                                      })
+                                      .finally(() => setLoadingDisputePhotosId(null));
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                                >
+                                  <Camera className="w-3.5 h-3.5" />
+                                  {loadingDisputePhotosId === d.id ? 'Chargement photos...' : 'Voir photos jointes'}
+                                </button>
+                              )}
+                            </div>
                             {d.resolutionNote && (
                               <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950">
                                 <span className="font-semibold">
@@ -3645,7 +3705,22 @@ export function AdminDashboardView() {
           </div>
         )}
 
-        {/* 4.10 LISTES & PERSONNALISATION */}
+        {/* 4.10 EXPLOITATION RN5, DÉPARTS PUBLICS, FINANCES & B2B */}
+        {section === 'extensions' && (
+          <AdminExtensionsPanel
+            agencies={agencies}
+            vehicles={vehicles}
+            parcels={parcels}
+            customers={customers}
+            actorUid={firebaseUser.uid}
+            actorName={profile?.displayName || firebaseUser.displayName || 'Admin'}
+            actorRole={effectiveRole}
+            notify={notify}
+            onRefreshParcels={loadAllData}
+          />
+        )}
+
+        {/* 4.11 LISTES & PERSONNALISATION */}
         {section === 'lists' && (
           <div className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">

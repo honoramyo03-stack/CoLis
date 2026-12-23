@@ -374,7 +374,7 @@ service cloud.firestore {
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['id', 'fullName', 'phone', 'isBlocked', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'address', 'totalParcels', 'isBlocked', 'blockReason', 'notes', 'photoCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'address', 'totalParcels', 'isBlocked', 'blockReason', 'notes', 'isB2B', 'companyName', 'nifStat', 'b2bDiscountPercent', 'monthlyBilling', 'photoCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
         && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 40
@@ -384,6 +384,11 @@ service cloud.firestore {
         && data.isBlocked is bool
         && (!('blockReason' in data) || (data.blockReason is string && data.blockReason.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('isB2B' in data) || data.isB2B is bool)
+        && (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 140))
+        && (!('nifStat' in data) || (data.nifStat is string && data.nifStat.size() <= 80))
+        && (!('b2bDiscountPercent' in data) || (data.b2bDiscountPercent is number && data.b2bDiscountPercent >= 0 && data.b2bDiscountPercent <= 90))
+        && (!('monthlyBilling' in data) || data.monthlyBilling is bool)
         && (!('photoCount' in data) || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -403,7 +408,9 @@ service cloud.firestore {
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
           'receiptNumber', 'pickupCode', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
-          'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
+          'internalComments', 'disputeStatus', 'isArchived', 'departureId', 'scannedPieces',
+          'arrivedAtAgencyAt', 'storageFeePerDayMGA', 'returnStatus', 'paidAmountMGA', 'remainingAmountMGA',
+          'paymentReference', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.trackingCode) && data.trackingCode.size() >= 6 && data.trackingCode.size() <= 32
         && data.originAgencyId is string && data.originAgencyId.size() <= 64
@@ -441,6 +448,14 @@ service cloud.firestore {
         && (!('internalComments' in data) || data.internalComments == null || (data.internalComments is string && data.internalComments.size() <= 1000))
         && (!('disputeStatus' in data) || data.disputeStatus == null || (data.disputeStatus in ['', 'aucun', 'ouvert', 'resolu']))
         && (!('isArchived' in data) || data.isArchived == null || (data.isArchived is bool))
+        && (!('departureId' in data) || data.departureId == null || (data.departureId is string && data.departureId.size() <= 64))
+        && (!('scannedPieces' in data) || data.scannedPieces == null || (data.scannedPieces is list && data.scannedPieces.size() <= 50 && (data.scannedPieces.size() == 0 || data.scannedPieces[0] is int)))
+        && (!('arrivedAtAgencyAt' in data) || data.arrivedAtAgencyAt == null || (data.arrivedAtAgencyAt is string && data.arrivedAtAgencyAt.size() <= 48))
+        && (!('storageFeePerDayMGA' in data) || data.storageFeePerDayMGA == null || (data.storageFeePerDayMGA is number && data.storageFeePerDayMGA >= 0))
+        && (!('returnStatus' in data) || data.returnStatus == null || (data.returnStatus in ['', 'aucun', 'demande', 'en_retour', 'retourne']))
+        && (!('paidAmountMGA' in data) || data.paidAmountMGA == null || (data.paidAmountMGA is number && data.paidAmountMGA >= 0))
+        && (!('remainingAmountMGA' in data) || data.remainingAmountMGA == null || (data.remainingAmountMGA is number && data.remainingAmountMGA >= 0))
+        && (!('paymentReference' in data) || data.paymentReference == null || (data.paymentReference is string && data.paymentReference.size() <= 80))
         && (!('photoCount' in data) || data.photoCount == null || (data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 10000))
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
         && isValidTimestamp(data.createdAt)
@@ -462,7 +477,9 @@ service cloud.firestore {
           'declaredValueMGA', 'fragile', 'transportMode', 'priceMGA', 'paymentMethod', 'paymentStatus',
           'receiptNumber', 'pickupCode', 'status', 'assignedAgentUid', 'assignedAgentName', 'assignedVehicleId',
           'assignedVehiclePlate', 'parcelPhotoDataUrl', 'deliveryPhotoDataUrl', 'recipientSignatureDataUrl',
-          'internalComments', 'disputeStatus', 'isArchived', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
+          'internalComments', 'disputeStatus', 'isArchived', 'departureId', 'scannedPieces',
+          'arrivedAtAgencyAt', 'storageFeePerDayMGA', 'returnStatus', 'paidAmountMGA', 'remainingAmountMGA',
+          'paymentReference', 'photoCount', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.status in ['enregistre', 'en_attente_depart', 'en_transit', 'arrive_toamasina', 'en_route_mananara', 'arrive_agence', 'en_livraison', 'livre', 'en_retard', 'signale_perdu', 'annule']
         && data.paymentStatus in ['paye', 'non_paye', 'partiel']
@@ -499,6 +516,14 @@ service cloud.firestore {
         && (!changed.hasAny(['internalComments']) || data.internalComments == null || (data.internalComments is string && data.internalComments.size() <= 1000))
         && (!changed.hasAny(['disputeStatus']) || data.disputeStatus == null || (data.disputeStatus in ['', 'aucun', 'ouvert', 'resolu']))
         && (!changed.hasAny(['isArchived']) || data.isArchived == null || (data.isArchived is bool))
+        && (!changed.hasAny(['departureId']) || data.departureId == null || (data.departureId is string && data.departureId.size() <= 64))
+        && (!changed.hasAny(['scannedPieces']) || data.scannedPieces == null || (data.scannedPieces is list && data.scannedPieces.size() <= 50 && (data.scannedPieces.size() == 0 || data.scannedPieces[0] is int)))
+        && (!changed.hasAny(['arrivedAtAgencyAt']) || data.arrivedAtAgencyAt == null || (data.arrivedAtAgencyAt is string && data.arrivedAtAgencyAt.size() <= 48))
+        && (!changed.hasAny(['storageFeePerDayMGA']) || data.storageFeePerDayMGA == null || (data.storageFeePerDayMGA is number && data.storageFeePerDayMGA >= 0))
+        && (!changed.hasAny(['returnStatus']) || data.returnStatus == null || (data.returnStatus in ['', 'aucun', 'demande', 'en_retour', 'retourne']))
+        && (!changed.hasAny(['paidAmountMGA']) || data.paidAmountMGA == null || (data.paidAmountMGA is number && data.paidAmountMGA >= 0))
+        && (!changed.hasAny(['remainingAmountMGA']) || data.remainingAmountMGA == null || (data.remainingAmountMGA is number && data.remainingAmountMGA >= 0))
+        && (!changed.hasAny(['paymentReference']) || data.paymentReference == null || (data.paymentReference is string && data.paymentReference.size() <= 80))
         && (!changed.hasAny(['photoCount']) || data.photoCount == null || (data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 10000))
         && isValidTimestamp(data.updatedAt);
     }
@@ -619,7 +644,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'entityType', 'entityId', 'operation', 'actorUid', 'payload', 'recordedAt'])
         && data.keys().hasOnly(['id', 'entityType', 'entityId', 'operation', 'actorUid', 'actorName', 'summary', 'payload', 'recordedAt'])
         && isValidId(data.id)
-        && data.entityType in ['parcel', 'parcel_event', 'agency', 'tariff', 'vehicle', 'customer', 'user', 'dispute', 'checkpoint', 'activity_log', 'photo_batch', 'catalog_option', 'portal_access']
+        && data.entityType in ['parcel', 'parcel_event', 'agency', 'tariff', 'vehicle', 'customer', 'user', 'dispute', 'checkpoint', 'activity_log', 'photo_batch', 'catalog_option', 'portal_access', 'departure', 'road_advisory', 'vehicle_expense', 'cash_handover', 'fraud_alert']
         && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
         && data.operation in ['create', 'update', 'snapshot']
         && isValidId(data.actorUid) && data.actorUid == request.auth.uid
@@ -643,6 +668,147 @@ service cloud.firestore {
         && data.isActive is bool
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidScheduledDeparture(data) {
+      return data.keys().hasAll(['id', 'originCity', 'destinationCity', 'departureDate', 'departureTime', 'capacityKg', 'bookedKg', 'bookedParcels', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'code', 'originAgencyId', 'originAgencyName', 'originCity', 'destinationAgencyId',
+          'destinationAgencyName', 'destinationCity', 'departureDate', 'departureTime', 'cutoffTime',
+          'estimatedDurationHours', 'vehicleId', 'vehiclePlate', 'vehicleLabel', 'capacityKg',
+          'bookedKg', 'bookedParcels', 'transportMode', 'status', 'publicNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('code' in data) || (data.code is string && data.code.size() <= 32))
+        && (!('originAgencyId' in data) || (data.originAgencyId is string && data.originAgencyId.size() <= 64))
+        && (!('originAgencyName' in data) || (data.originAgencyName is string && data.originAgencyName.size() <= 120))
+        && data.originCity is string && data.originCity.size() >= 1 && data.originCity.size() <= 80
+        && (!('destinationAgencyId' in data) || (data.destinationAgencyId is string && data.destinationAgencyId.size() <= 64))
+        && (!('destinationAgencyName' in data) || (data.destinationAgencyName is string && data.destinationAgencyName.size() <= 120))
+        && data.destinationCity is string && data.destinationCity.size() >= 1 && data.destinationCity.size() <= 80
+        && data.departureDate is string && data.departureDate.size() >= 8 && data.departureDate.size() <= 16
+        && data.departureTime is string && data.departureTime.size() >= 3 && data.departureTime.size() <= 16
+        && (!('cutoffTime' in data) || (data.cutoffTime is string && data.cutoffTime.size() <= 16))
+        && (!('estimatedDurationHours' in data) || (data.estimatedDurationHours is number && data.estimatedDurationHours >= 1 && data.estimatedDurationHours <= 500))
+        && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 64))
+        && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 32))
+        && (!('vehicleLabel' in data) || (data.vehicleLabel is string && data.vehicleLabel.size() <= 120))
+        && data.capacityKg is number && data.capacityKg >= 1 && data.capacityKg <= 100000
+        && data.bookedKg is number && data.bookedKg >= 0 && data.bookedKg <= 100000
+        && data.bookedParcels is int && data.bookedParcels >= 0 && data.bookedParcels <= 10000
+        && (!('transportMode' in data) || (data.transportMode is string && data.transportMode.size() <= 64))
+        && data.status in ['planifie', 'embarquement', 'parti', 'arrive', 'retarde', 'annule']
+        && (!('publicNote' in data) || (data.publicNote is string && data.publicNote.size() <= 240))
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoadAdvisory(data) {
+      return data.keys().hasAll(['id', 'segmentLabel', 'fromCity', 'toCity', 'status', 'extraDelayHours', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'segmentLabel', 'fromCity', 'toCity', 'status', 'extraDelayHours', 'weatherNote', 'message', 'updatedByName', 'updatedAt'])
+        && isValidId(data.id)
+        && data.segmentLabel is string && data.segmentLabel.size() >= 2 && data.segmentLabel.size() <= 120
+        && data.fromCity is string && data.fromCity.size() >= 1 && data.fromCity.size() <= 80
+        && data.toCity is string && data.toCity.size() >= 1 && data.toCity.size() <= 80
+        && data.status in ['fluide', 'ralenti', 'bac_suspendu', 'route_coupee']
+        && data.extraDelayHours is number && data.extraDelayHours >= 0 && data.extraDelayHours <= 240
+        && (!('weatherNote' in data) || (data.weatherNote is string && data.weatherNote.size() <= 160))
+        && (!('message' in data) || (data.message is string && data.message.size() <= 300))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120))
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVehicleLocation(data) {
+      return data.keys().hasAll(['vehicleId', 'plateNumber', 'lat', 'lng', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['vehicleId', 'plateNumber', 'vehicleLabel', 'lat', 'lng', 'speedKmh', 'heading', 'status', 'updatedAt'])
+        && isValidId(data.vehicleId)
+        && data.plateNumber is string && data.plateNumber.size() >= 2 && data.plateNumber.size() <= 32
+        && (!('vehicleLabel' in data) || (data.vehicleLabel is string && data.vehicleLabel.size() <= 120))
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 250))
+        && (!('heading' in data) || (data.heading is number && data.heading >= 0 && data.heading <= 360))
+        && data.status in ['en_route', 'arret', 'pause']
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVehicleExpense(data) {
+      return data.keys().hasAll(['id', 'vehicleId', 'vehiclePlate', 'category', 'amountMGA', 'expenseDate', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'vehicleId', 'vehiclePlate', 'departureId', 'category', 'amountMGA', 'description', 'expenseDate', 'createdByUid', 'createdByName', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.vehicleId)
+        && data.vehiclePlate is string && data.vehiclePlate.size() >= 2 && data.vehiclePlate.size() <= 32
+        && (!('departureId' in data) || (data.departureId is string && data.departureId.size() <= 64))
+        && data.category in ['carburant', 'bac', 'manutention', 'reparation', 'peage', 'autre']
+        && data.amountMGA is number && data.amountMGA >= 0 && data.amountMGA <= 100000000
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 16
+        && isValidId(data.createdByUid) && data.createdByUid == request.auth.uid
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCashHandover(data) {
+      return data.keys().hasAll(['id', 'dateKey', 'agencyName', 'agentUid', 'agentName', 'expectedAmountMGA', 'declaredAmountMGA', 'discrepancyMGA', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'dateKey', 'agencyId', 'agencyName', 'agentUid', 'agentName', 'expectedAmountMGA', 'declaredAmountMGA', 'discrepancyMGA', 'note', 'status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.dateKey is string && data.dateKey.size() >= 6 && data.dateKey.size() <= 16
+        && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
+        && data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 120
+        && isValidId(data.agentUid)
+        && data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 120
+        && data.expectedAmountMGA is number && data.expectedAmountMGA >= 0
+        && data.declaredAmountMGA is number && data.declaredAmountMGA >= 0
+        && data.discrepancyMGA is number
+        && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+        && data.status in ['soumis', 'valide', 'ecart_signale']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 400))
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFraudAlert(data) {
+      return data.keys().hasAll(['id', 'type', 'severity', 'targetCode', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'type', 'severity', 'targetCode', 'actorUid', 'actorName', 'description', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.type in ['pickup_code_bypass', 'paid_parcel_cancelled', 'cash_discrepancy', 'severe_delay', 'other']
+        && data.severity in ['low', 'medium', 'high']
+        && data.targetCode is string && data.targetCode.size() >= 1 && data.targetCode.size() <= 64
+        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 500
+        && data.status in ['ouvert', 'en_examen', 'resolu']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 400))
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDeliveryRating(data) {
+      return data.keys().hasAll(['id', 'trackingCode', 'authorUid', 'stars', 'createdAt'])
+        && data.keys().hasOnly(['id', 'trackingCode', 'authorUid', 'authorName', 'stars', 'comment', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.trackingCode) && data.trackingCode.size() >= 6 && data.trackingCode.size() <= 32
+        && isValidId(data.authorUid) && data.authorUid == request.auth.uid
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+        && data.stars is int && data.stars >= 1 && data.stars <= 5
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 400))
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidParcelPayment(data) {
+      return data.keys().hasAll(['id', 'trackingCode', 'amountMGA', 'method', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'trackingCode', 'amountMGA', 'method', 'reference', 'note', 'actorUid', 'actorName', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.trackingCode) && data.trackingCode.size() >= 6 && data.trackingCode.size() <= 32
+        && data.amountMGA is number && data.amountMGA > 0 && data.amountMGA <= 100000000
+        && data.method is string && data.method.size() >= 2 && data.method.size() <= 64
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 80))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && isValidTimestamp(data.createdAt);
     }
 
     // --- Collection Rules ---
@@ -903,6 +1069,25 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if (isAdmin() || hasPerm('manage_parcels') || hasPerm('delete_parcel')) && isValidId(parcelId) && isValidId(photoId);
       }
+
+      match /payments/{paymentId} {
+        allow get: if isVerifiedOrPassword() && isValidId(parcelId) && isValidId(paymentId) && (
+          isOperationalStaff() ||
+          get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+        );
+        allow list: if isVerifiedOrPassword() && isValidId(parcelId) && (
+          isOperationalStaff() ||
+          get(/databases/$(database)/documents/parcels/$(parcelId)).data.createdByUid == request.auth.uid
+        );
+        allow create: if isOperationalStaff() && isValidId(parcelId) && isValidId(paymentId)
+          && isValidParcelPayment(incoming())
+          && incoming().id == paymentId
+          && incoming().trackingCode == parcelId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/parcels/$(parcelId));
+        allow update: if false;
+        allow delete: if (isAdmin() || hasPerm('delete_parcel')) && isValidId(parcelId) && isValidId(paymentId);
+      }
     }
 
     match /trackingPublic/{trackingCode} {
@@ -968,6 +1153,27 @@ service cloud.firestore {
         && incoming().id == existing().id && incoming().reporterUid == existing().reporterUid
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidId(disputeId);
+
+      match /photos/{photoId} {
+        allow get: if isVerifiedOrPassword() && isValidId(disputeId) && isValidId(photoId) && (
+          isOperationalStaff() || hasPerm('manage_disputes') ||
+          get(/databases/$(database)/documents/disputes/$(disputeId)).data.reporterUid == request.auth.uid
+        );
+        allow list: if isVerifiedOrPassword() && isValidId(disputeId) && (
+          isOperationalStaff() || hasPerm('manage_disputes') ||
+          get(/databases/$(database)/documents/disputes/$(disputeId)).data.reporterUid == request.auth.uid
+        );
+        allow create: if isVerifiedOrPassword() && isValidId(disputeId) && isValidId(photoId)
+          && isValidEntityPhoto(incoming())
+          && incoming().id == photoId && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/disputes/$(disputeId))
+          && (
+            isOperationalStaff() || hasPerm('manage_disputes') ||
+            getAfter(/databases/$(database)/documents/disputes/$(disputeId)).data.reporterUid == request.auth.uid
+          );
+        allow update: if false;
+        allow delete: if (isAdmin() || hasPerm('manage_disputes')) && isValidId(disputeId) && isValidId(photoId);
+      }
     }
 
     match /activityLogs/{logId} {
@@ -1026,6 +1232,122 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if (isAdmin() || hasPerm('manage_agents') || hasPerm('manage_tariffs') || hasPerm('manage_vehicles')) && isValidId(optionId);
+    }
+
+    match /departures/{departureId} {
+      allow get: if isValidId(departureId);
+      allow list: if true;
+      allow create: if (isAdmin() || hasPerm('manage_vehicles') || hasPerm('manage_agencies')) && isValidId(departureId)
+        && isValidScheduledDeparture(incoming())
+        && incoming().id == departureId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOperationalStaff() && isValidId(departureId)
+        && isValidScheduledDeparture(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || hasPerm('manage_vehicles') || hasPerm('manage_agencies') ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['bookedKg', 'bookedParcels', 'status', 'publicNote', 'updatedAt'])
+        );
+      allow delete: if (isAdmin() || hasPerm('manage_vehicles') || hasPerm('manage_agencies')) && isValidId(departureId);
+    }
+
+    match /roadAdvisories/{advisoryId} {
+      allow get: if isValidId(advisoryId);
+      allow list: if true;
+      allow create: if (isAdmin() || hasPerm('manage_agencies') || hasPerm('manage_vehicles')) && isValidId(advisoryId)
+        && isValidRoadAdvisory(incoming())
+        && incoming().id == advisoryId
+        && incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || hasPerm('manage_agencies') || hasPerm('manage_vehicles') || isAgencyManager()) && isValidId(advisoryId)
+        && isValidRoadAdvisory(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if (isAdmin() || hasPerm('manage_agencies')) && isValidId(advisoryId);
+    }
+
+    match /vehicleLocations/{vehicleId} {
+      allow get: if isValidId(vehicleId);
+      allow list: if true;
+      allow create, update: if isOperationalStaff() && isValidId(vehicleId)
+        && isValidVehicleLocation(incoming())
+        && incoming().vehicleId == vehicleId
+        && incoming().updatedAt == request.time;
+      allow delete: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(vehicleId);
+    }
+
+    match /vehicleExpenses/{expenseId} {
+      allow get: if isOperationalStaff() && isValidId(expenseId);
+      allow list: if isOperationalStaff();
+      allow create: if isOperationalStaff() && isValidId(expenseId)
+        && isValidVehicleExpense(incoming())
+        && incoming().id == expenseId
+        && incoming().createdAt == request.time;
+      allow update: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(expenseId)
+        && isValidVehicleExpense(incoming())
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if (isAdmin() || hasPerm('manage_vehicles')) && isValidId(expenseId);
+    }
+
+    match /cashHandovers/{handoverId} {
+      allow get: if isOperationalStaff() && isValidId(handoverId) && (
+        isAdmin() || isAgencyManager() || existing().agentUid == request.auth.uid
+      );
+      allow list: if isOperationalStaff() && (
+        isAdmin() || isAgencyManager() || resource.data.agentUid == request.auth.uid
+      );
+      allow create: if isOperationalStaff() && isValidId(handoverId)
+        && isValidCashHandover(incoming())
+        && incoming().id == handoverId
+        && incoming().agentUid == request.auth.uid
+        && incoming().status == 'soumis'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isAgencyManager()) && isValidId(handoverId)
+        && isValidCashHandover(incoming())
+        && incoming().id == existing().id
+        && incoming().agentUid == existing().agentUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(handoverId);
+    }
+
+    match /fraudAlerts/{alertId} {
+      allow get: if (isAdmin() || isAgencyManager()) && isValidId(alertId);
+      allow list: if isAdmin() || isAgencyManager();
+      allow create: if isOperationalStaff() && isValidId(alertId)
+        && isValidFraudAlert(incoming())
+        && incoming().id == alertId
+        && incoming().status == 'ouvert'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isAgencyManager()) && isValidId(alertId)
+        && isValidFraudAlert(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(alertId);
+    }
+
+    match /deliveryRatings/{ratingId} {
+      allow get: if isVerifiedOrPassword() && isValidId(ratingId) && (
+        isOperationalStaff() || existing().authorUid == request.auth.uid
+      );
+      allow list: if isVerifiedOrPassword() && (
+        isOperationalStaff() || resource.data.authorUid == request.auth.uid
+      );
+      allow create: if isVerifiedOrPassword() && isValidId(ratingId)
+        && isValidDeliveryRating(incoming())
+        && incoming().id == ratingId
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/parcels/$(incoming().trackingCode))
+        && get(/databases/$(database)/documents/parcels/$(incoming().trackingCode)).data.createdByUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(ratingId);
     }
   }
 }

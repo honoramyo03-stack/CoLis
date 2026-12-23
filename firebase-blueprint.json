@@ -158,6 +158,11 @@
         "isBlocked": { "type": "boolean" },
         "blockReason": { "type": "string", "maxLength": 240 },
         "notes": { "type": "string", "maxLength": 500 },
+        "isB2B": { "type": "boolean" },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "nifStat": { "type": "string", "maxLength": 80 },
+        "b2bDiscountPercent": { "type": "number" },
+        "monthlyBilling": { "type": "boolean" },
         "photoCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -208,6 +213,14 @@
         "internalComments": { "type": "string", "maxLength": 1000 },
         "disputeStatus": { "type": "string", "enum": ["aucun", "ouvert", "resolu"] },
         "isArchived": { "type": "boolean" },
+        "departureId": { "type": "string", "maxLength": 64 },
+        "scannedPieces": { "type": "array" },
+        "arrivedAtAgencyAt": { "type": "string", "maxLength": 48 },
+        "storageFeePerDayMGA": { "type": "number" },
+        "returnStatus": { "type": "string", "enum": ["aucun", "demande", "en_retour", "retourne"] },
+        "paidAmountMGA": { "type": "number" },
+        "remainingAmountMGA": { "type": "number" },
+        "paymentReference": { "type": "string", "maxLength": 80 },
         "photoCount": { "type": "integer" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -361,7 +374,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "entityType": {
           "type": "string",
-          "enum": ["parcel", "parcel_event", "agency", "tariff", "vehicle", "customer", "user", "dispute", "checkpoint", "activity_log", "photo_batch", "catalog_option", "portal_access"]
+          "enum": ["parcel", "parcel_event", "agency", "tariff", "vehicle", "customer", "user", "dispute", "checkpoint", "activity_log", "photo_batch", "catalog_option", "portal_access", "departure", "road_advisory", "vehicle_expense", "cash_handover", "fraud_alert"]
         },
         "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "operation": { "type": "string", "enum": ["create", "update", "snapshot"] },
@@ -427,6 +440,166 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "loginEmail", "status", "updatedAt"]
+    },
+    "ScheduledDeparture": {
+      "title": "ScheduledDeparture",
+      "description": "Départ ou rotation programmée affichée sur l'espace public, agent et administration (sans PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 32 },
+        "originAgencyId": { "type": "string", "maxLength": 64 },
+        "originAgencyName": { "type": "string", "maxLength": 120 },
+        "originCity": { "type": "string", "maxLength": 80 },
+        "destinationAgencyId": { "type": "string", "maxLength": 64 },
+        "destinationAgencyName": { "type": "string", "maxLength": 120 },
+        "destinationCity": { "type": "string", "maxLength": 80 },
+        "departureDate": { "type": "string", "maxLength": 16 },
+        "departureTime": { "type": "string", "maxLength": 16 },
+        "cutoffTime": { "type": "string", "maxLength": 16 },
+        "estimatedDurationHours": { "type": "number" },
+        "vehicleId": { "type": "string", "maxLength": 64 },
+        "vehiclePlate": { "type": "string", "maxLength": 32 },
+        "vehicleLabel": { "type": "string", "maxLength": 120 },
+        "capacityKg": { "type": "number" },
+        "bookedKg": { "type": "number" },
+        "bookedParcels": { "type": "integer" },
+        "transportMode": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["planifie", "embarquement", "parti", "arrive", "retarde", "annule"] },
+        "publicNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "originCity", "destinationCity", "departureDate", "departureTime", "capacityKg", "bookedKg", "bookedParcels", "status", "createdAt", "updatedAt"]
+    },
+    "RoadAdvisory": {
+      "title": "RoadAdvisory",
+      "description": "Bulletin public d'état de route et météo sur les tronçons du corridor RN5.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "segmentLabel": { "type": "string", "maxLength": 120 },
+        "fromCity": { "type": "string", "maxLength": 80 },
+        "toCity": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["fluide", "ralenti", "bac_suspendu", "route_coupee"] },
+        "extraDelayHours": { "type": "number" },
+        "weatherNote": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 300 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "segmentLabel", "fromCity", "toCity", "status", "extraDelayHours", "updatedAt"]
+    },
+    "VehicleLocation": {
+      "title": "VehicleLocation",
+      "description": "Dernière position GPS publique (sans PII) d'un véhicule en rotation.",
+      "type": "object",
+      "properties": {
+        "vehicleId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plateNumber": { "type": "string", "maxLength": 32 },
+        "vehicleLabel": { "type": "string", "maxLength": 120 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "speedKmh": { "type": "number" },
+        "heading": { "type": "number" },
+        "status": { "type": "string", "enum": ["en_route", "arret", "pause"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vehicleId", "plateNumber", "lat", "lng", "status", "updatedAt"]
+    },
+    "VehicleExpense": {
+      "title": "VehicleExpense",
+      "description": "Dépense opérationnelle liée à un véhicule ou à une rotation (carburant, bac, manutention, réparation).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleId": { "type": "string", "maxLength": 64 },
+        "vehiclePlate": { "type": "string", "maxLength": 32 },
+        "departureId": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["carburant", "bac", "manutention", "reparation", "peage", "autre"] },
+        "amountMGA": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "expenseDate": { "type": "string", "maxLength": 16 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vehicleId", "vehiclePlate", "category", "amountMGA", "expenseDate", "createdByUid", "createdAt"]
+    },
+    "CashHandover": {
+      "title": "CashHandover",
+      "description": "Clôture et remise de caisse journalière déclarée par un agent et validée par un responsable.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "agencyName": { "type": "string", "maxLength": 120 },
+        "agentUid": { "type": "string", "maxLength": 128 },
+        "agentName": { "type": "string", "maxLength": 120 },
+        "expectedAmountMGA": { "type": "number" },
+        "declaredAmountMGA": { "type": "number" },
+        "discrepancyMGA": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["soumis", "valide", "ecart_signale"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dateKey", "agencyName", "agentUid", "agentName", "expectedAmountMGA", "declaredAmountMGA", "discrepancyMGA", "status", "createdAt", "updatedAt"]
+    },
+    "FraudAlert": {
+      "title": "FraudAlert",
+      "description": "Alerte anti-fraude générée automatiquement (contournement code retrait, écart de caisse, annulation colis payé).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["pickup_code_bypass", "paid_parcel_cancelled", "cash_discrepancy", "severe_delay", "other"] },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "targetCode": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["ouvert", "en_examen", "resolu"] },
+        "resolutionNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "severity", "targetCode", "description", "status", "createdAt", "updatedAt"]
+    },
+    "DeliveryRating": {
+      "title": "DeliveryRating",
+      "description": "Évaluation client (1 à 5 étoiles) suite à la livraison d'un colis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "maxLength": 32 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "stars": { "type": "integer" },
+        "comment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "trackingCode", "authorUid", "stars", "createdAt"]
+    },
+    "ParcelPayment": {
+      "title": "ParcelPayment",
+      "description": "Tranche d'encaissement partiel ou total d'un colis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "maxLength": 32 },
+        "amountMGA": { "type": "number" },
+        "method": { "type": "string", "maxLength": 64 },
+        "reference": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 240 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "trackingCode", "amountMGA", "method", "actorUid", "createdAt"]
     }
   },
   "firestore": {
@@ -529,6 +702,42 @@
     "/staffAliases/{aliasId}": {
       "schema": { "$ref": "#/entities/StaffAlias" },
       "description": "Index sécurisé pour connexion par nom complet d'agent."
+    },
+    "/departures/{departureId}": {
+      "schema": { "$ref": "#/entities/ScheduledDeparture" },
+      "description": "Rotations et départs programmés visibles sur l'espace public, agent et admin."
+    },
+    "/roadAdvisories/{advisoryId}": {
+      "schema": { "$ref": "#/entities/RoadAdvisory" },
+      "description": "Bulletin public d'état de la route RN5 et météo."
+    },
+    "/vehicleLocations/{vehicleId}": {
+      "schema": { "$ref": "#/entities/VehicleLocation" },
+      "description": "Dernière position GPS publique en direct des véhicules."
+    },
+    "/vehicleExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/VehicleExpense" },
+      "description": "Dépenses opérationnelles par véhicule ou rotation."
+    },
+    "/cashHandovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/CashHandover" },
+      "description": "Remises de caisse journalières agents et validation responsable."
+    },
+    "/fraudAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/FraudAlert" },
+      "description": "Alertes anti-fraude automatiques."
+    },
+    "/deliveryRatings/{ratingId}": {
+      "schema": { "$ref": "#/entities/DeliveryRating" },
+      "description": "Avis et notes clients après livraison."
+    },
+    "/parcels/{parcelId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/ParcelPayment" },
+      "description": "Tranches d'encaissement partiels d'un colis."
+    },
+    "/disputes/{disputeId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EntityPhoto" },
+      "description": "Photos justificatives attachées à une réclamation/litige."
     }
   }
 }

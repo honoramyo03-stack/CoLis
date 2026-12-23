@@ -17,10 +17,15 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [qrUrl, setQrUrl] = useState<string>('');
 
-  const qrPayload = useMemo(() => buildParcelQrPayload(parcel, catalogOptions), [parcel, catalogOptions]);
+  const [selectedPiece, setSelectedPiece] = useState<number>(0); // 0 = fiche principale, 1..N = pièce i/N
+  const effectiveCode = selectedPiece > 0 ? `${parcel.trackingCode}-${selectedPiece}` : parcel.trackingCode;
+  const qrPayload = useMemo(() => {
+    const base = buildParcelQrPayload(parcel, catalogOptions);
+    return selectedPiece > 0 ? `${effectiveCode}` : base;
+  }, [parcel, catalogOptions, selectedPiece, effectiveCode]);
   const barcodeUrl = useMemo(
-    () => generateBarcodeSvgDataUrl(parcel.trackingCode, { height: 54, showText: true }),
-    [parcel.trackingCode]
+    () => generateBarcodeSvgDataUrl(effectiveCode, { height: 54, showText: true }),
+    [effectiveCode]
   );
 
   useEffect(() => {
@@ -69,7 +74,7 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 no-print shrink-0">
           <div>
             <h3 className="text-lg font-bold text-slate-900">Étiquette & Reçu d&apos;expédition</h3>
-            <p className="text-xs text-slate-500 font-mono tabular-nums">{parcel.trackingCode}</p>
+            <p className="text-xs text-slate-500 font-mono tabular-nums">{effectiveCode}</p>
           </div>
           <button
             type="button"
@@ -82,7 +87,34 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
         </div>
 
         {/* Printable Label Surface */}
-        <div className="p-6 overflow-y-auto flex-1 print-modal-body">
+        <div className="p-6 overflow-y-auto flex-1 print-modal-body space-y-4">
+          {parcel.parcelCount > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 no-print">
+              <span className="text-xs font-medium text-slate-500 mr-1">Sous-étiquettes :</span>
+              <button
+                type="button"
+                onClick={() => setSelectedPiece(0)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-lg ${
+                  selectedPiece === 0 ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Globale
+              </button>
+              {Array.from({ length: Math.min(20, parcel.parcelCount) }, (_, i) => i + 1).map((idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setSelectedPiece(idx)}
+                  className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-lg ${
+                    selectedPiece === idx ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {idx}/{parcel.parcelCount}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="border-2 border-slate-900 rounded-xl p-5 space-y-4 bg-white text-slate-900">
             <div className="flex items-start justify-between border-b border-slate-300 pb-3">
               <div>
@@ -90,8 +122,12 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                 <div className="text-xs text-slate-600">Antananarivo · Toamasina · Mananara Nord</div>
               </div>
               <div className="text-right">
-                <div className="text-xs text-slate-500">Reçu N°</div>
-                <div className="font-mono text-sm font-bold tabular-nums">{parcel.receiptNumber || '—'}</div>
+                <div className="text-xs text-slate-500">
+                  {selectedPiece > 0 ? `Pièce ${selectedPiece}/${parcel.parcelCount}` : 'Reçu N°'}
+                </div>
+                <div className="font-mono text-sm font-bold tabular-nums">
+                  {selectedPiece > 0 ? effectiveCode : parcel.receiptNumber || '—'}
+                </div>
               </div>
             </div>
 
@@ -118,7 +154,9 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                 </div>
                 <div className="tabular-nums">
                   <span className="text-slate-500">Colis : </span>
-                  <span className="font-semibold">{parcel.parcelCount}</span>
+                  <span className="font-semibold">
+                    {selectedPiece > 0 ? `${selectedPiece} / ${parcel.parcelCount}` : parcel.parcelCount}
+                  </span>
                   {' · '}
                   <span className="text-slate-500">Poids : </span>
                   <span className="font-semibold">{parcel.weightKg} kg</span>
@@ -139,20 +177,22 @@ export function ParcelLabelModal({ parcel, onClose }: ParcelLabelModalProps) {
                 {qrUrl ? (
                   <img
                     src={qrUrl}
-                    alt={`QR Code ${parcel.trackingCode}`}
+                    alt={`QR Code ${effectiveCode}`}
                     className="w-28 h-28 object-contain mx-auto"
                   />
                 ) : (
                   <div className="w-28 h-28 bg-slate-100 animate-pulse rounded mx-auto" />
                 )}
-                <div className="text-[10px] text-slate-500 mt-1">Fiche complète QR</div>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  {selectedPiece > 0 ? `Pièce ${selectedPiece}/${parcel.parcelCount}` : 'Fiche complète QR'}
+                </div>
               </div>
             </div>
 
             <div className="flex flex-col items-center pt-1">
               <img
                 src={barcodeUrl}
-                alt={`Code-barres ${parcel.trackingCode}`}
+                alt={`Code-barres ${effectiveCode}`}
                 className="max-w-full h-16 object-contain"
               />
             </div>

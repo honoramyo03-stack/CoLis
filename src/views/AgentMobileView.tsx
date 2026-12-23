@@ -10,13 +10,16 @@ import {
   Printer,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   Truck,
   Wallet,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { AdaptiveChoiceField } from '../components/AdaptiveChoiceField';
+import { AgentExtensionsPanel } from '../components/AgentExtensionsPanel';
 import { BatchManifestPanel } from '../components/BatchManifestPanel';
 import { AuthChoicePanel } from '../components/LoginModal';
 import { ParcelLabelModal } from '../components/ParcelLabelModal';
@@ -30,6 +33,16 @@ import {
 } from '../components/TransitPointSelector';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
+import {
+  createFraudAlert,
+  dispatchParcelWebhookNotification,
+  fetchParcelPayments,
+  parsePieceCode,
+  recordParcelPayment,
+  showLocalParcelNotification,
+  updateParcelReturnStatus,
+  updateParcelScannedPieces,
+} from '../services/extensionsService';
 import {
   fetchAgencies,
   fetchCheckpoints,
@@ -46,12 +59,16 @@ import {
   PARCEL_STATUS_META,
   Parcel,
   ParcelEvent,
+  ParcelPayment,
+  PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   ParcelStatus,
+  PaymentMethod,
   PaymentStatus,
   ROLE_LABELS,
   ScanMethod,
   Vehicle,
+  computeStorageFees,
   formatMGA,
   hasPermission,
   isStaffRole,
@@ -90,8 +107,15 @@ export function AgentMobileView() {
 
   const [codeQuery, setCodeQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [burstMode, setBurstMode] = useState(false);
   const [activeParcel, setActiveParcel] = useState<Parcel | null>(null);
   const [activeEvents, setActiveEvents] = useState<ParcelEvent[]>([]);
+  const [activePayments, setActivePayments] = useState<ParcelPayment[]>([]);
+  const [partialAmount, setPartialAmount] = useState('');
+  const [partialMethod, setPartialMethod] = useState<PaymentMethod>('especes');
+  const [partialRef, setPartialRef] = useState('');
+  const [savingPartial, setSavingPartial] = useState(false);
+  const [savingReturn, setSavingReturn] = useState(false);
   const activeParcelCodeRef = useRef<string>('');
   activeParcelCodeRef.current = activeParcel?.trackingCode || '';
   const [scanMethod, setScanMethod] = useState<ScanMethod>('manual');
@@ -359,7 +383,8 @@ export function AgentMobileView() {
     method: ScanMethod = 'manual',
     options?: { syncHistory?: boolean }
   ) => {
-    const clean = rawCode.trim().toUpperCase();
+    const { baseCode, pieceNumber } = parsePieceCode(rawCode);
+    const clean = baseCode.trim().toUpperCase();
     if (!clean) return;
     setScanMethod(method);
     let found = parcels.find((p) => p.trackingCode === clean) || null;
@@ -375,9 +400,30 @@ export function AgentMobileView() {
     }
 
     if (found) {
+      if (pieceNumber && pieceNumber <= (found.parcelCount || 1)) {
+        const currentPieces = found.scannedPieces || [];
+        if (!currentPieces.includes(pieceNumber)) {
+          const nextPieces = Array.from(new Set([...currentPieces, pieceNumber])).sort((a, b) => a - b);
+          found = { ...found, scannedPieces: nextPieces };
+          setParcels((prev) =>
+            prev.map((p) => (p.trackingCode === found!.trackingCode ? { ...p, scannedPieces: nextPieces } : p))
+          );
+          if (isOnline) {
+            void updateParcelScannedPieces(found.trackingCode, nextPieces).catch(() => {});
+          }
+          pushNotification(
+            `Pièce ${pieceNumber}/${found.parcelCount || 1} pointée sur ${found.trackingCode}.`,
+            'success'
+          );
+        }
+      }
       setAgentMode('single');
       setActiveParcel(found);
       setActiveEvents([]);
+      setActivePayments([]);
+      setPartialAmount('');
+      setPartialRef('');
+      setPartialMethod(found.paymentMethod || 'especes');
       const initialRoute = buildParcelTransitRoute(found, agencies, checkpoints, []);
       setSelectedTransitStopId(initialRoute.defaultStop?.id || '');
       setCustomTransitText('');
@@ -392,7 +438,9 @@ export function AgentMobileView() {
       if (options?.syncHistory !== false) {
         navigateWithHistory({ params: { parcel: found.trackingCode } });
       }
-      pushNotification(`Colis ${found.trackingCode} prêt pour pointage.`, 'info');
+      if (!pieceNumber) {
+        pushNotification(`Colis ${found.trackingCode} prêt pour pointage.`, 'info');
+      }
       if (isOnline) {
         void fetchParcelEvents(found.trackingCode)
           .then((evts) => {
@@ -401,11 +449,100 @@ export function AgentMobileView() {
             }
           })
           .catch(() => undefined);
+        void fetchParcelPayments(found.trackingCode)
+          .then((pays) => {
+            if (activeParcelCodeRef.current === found!.trackingCode) {
+              setActivePayments(pays);
+            }
+          })
+          .catch(() => undefined);
       }
     } else {
       setActiveParcel(null);
       setActiveEvents([]);
+      setActivePayments([]);
       pushNotification(`Colis introuvable : ${clean}`, 'warning');
+    }
+  };
+
+  const handleTogglePiece = async (parcel: Parcel, pieceNum: number) => {
+    const existing = parcel.scannedPieces || [];
+    const next = existing.includes(pieceNum)
+      ? existing.filter((n) => n !== pieceNum)
+      : [...existing, pieceNum].sort((a, b) => a - b);
+    const updated = { ...parcel, scannedPieces: next };
+    setActiveParcel(updated);
+    setParcels((prev) => prev.map((p) => (p.trackingCode === parcel.trackingCode ? updated : p)));
+    if (isOnline) {
+      try {
+        await updateParcelScannedPieces(parcel.trackingCode, next);
+      } catch {
+        pushNotification('Impossible de sauvegarder la pièce pointée.', 'warning');
+      }
+    }
+  };
+
+  const handleRecordPartialPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !activeParcel) return;
+    const amount = Math.round(Number(partialAmount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      pushNotification('Saisissez un montant valide en Ariary.', 'warning');
+      return;
+    }
+    setSavingPartial(true);
+    try {
+      const result = await recordParcelPayment(activeParcel, {
+        amountMGA: amount,
+        method: partialMethod,
+        reference: partialRef,
+        actorUid: firebaseUser.uid,
+        actorName: profile?.displayName || firebaseUser.displayName || 'Agent',
+      });
+      const updated: Parcel = {
+        ...activeParcel,
+        paidAmountMGA: result.paidAmountMGA,
+        remainingAmountMGA: result.remainingAmountMGA,
+        paymentStatus: result.paymentStatus,
+        paymentMethod: partialMethod,
+        ...(partialRef.trim() ? { paymentReference: partialRef.trim() } : {}),
+      };
+      setActiveParcel(updated);
+      setPaymentUpdate(result.paymentStatus);
+      setParcels((prev) => prev.map((p) => (p.trackingCode === updated.trackingCode ? updated : p)));
+      setPartialAmount('');
+      setPartialRef('');
+      const pays = await fetchParcelPayments(updated.trackingCode);
+      setActivePayments(pays);
+      pushNotification(`Encaissement de ${formatMGA(amount)} enregistré.`, 'success');
+    } catch {
+      pushNotification("Échec de l'enregistrement du paiement partiel.", 'warning');
+    } finally {
+      setSavingPartial(false);
+    }
+  };
+
+  const handleReturnToSender = async (parcel: Parcel, nextStatus: NonNullable<Parcel['returnStatus']>) => {
+    setSavingReturn(true);
+    try {
+      await updateParcelReturnStatus(
+        parcel.trackingCode,
+        nextStatus,
+        nextStatus === 'demande'
+          ? 'Retour expéditeur demandé suite à dépassement magasinage.'
+          : 'Colis retourné à l’expéditeur.'
+      );
+      const updated = { ...parcel, returnStatus: nextStatus };
+      setActiveParcel(updated);
+      setParcels((prev) => prev.map((p) => (p.trackingCode === parcel.trackingCode ? updated : p)));
+      pushNotification(
+        nextStatus === 'demande' ? 'Retour expéditeur demandé.' : 'Colis marqué retourné.',
+        'info'
+      );
+    } catch {
+      pushNotification('Impossible de mettre à jour le statut de retour.', 'warning');
+    } finally {
+      setSavingReturn(false);
     }
   };
 
@@ -562,6 +699,37 @@ export function AgentMobileView() {
         { id: chosenPoint.id, name: chosenPoint.name, city: chosenPoint.city },
         actorPayload,
         updateOpts
+      );
+      if (targetStatus === 'livre' && bypassPickupCode && activeParcel.pickupCode) {
+        void createFraudAlert({
+          type: 'pickup_code_bypass',
+          severity: 'medium',
+          targetCode: activeParcel.trackingCode,
+          actorUid: firebaseUser.uid,
+          actorName: actorPayload.displayName,
+          description: `Livraison finale validée avec contournement du code secret de retrait sur ${activeParcel.trackingCode}.`,
+        }).catch(() => {});
+      }
+      if (targetStatus === 'annule' && activeParcel.paymentStatus === 'paye') {
+        void createFraudAlert({
+          type: 'paid_parcel_cancelled',
+          severity: 'high',
+          targetCode: activeParcel.trackingCode,
+          actorUid: firebaseUser.uid,
+          actorName: actorPayload.displayName,
+          description: `Colis déjà payé (${formatMGA(activeParcel.priceMGA)}) annulé par ${actorPayload.displayName}.`,
+        }).catch(() => {});
+      }
+      void dispatchParcelWebhookNotification({
+        trackingCode: activeParcel.trackingCode,
+        recipientPhone: activeParcel.recipientPhone,
+        statusLabel: `${PARCEL_STATUS_META[targetStatus].label} (${chosenPoint.city})`,
+        channel: 'sms',
+        pickupCode: targetStatus === 'arrive_agence' ? activeParcel.pickupCode : undefined,
+      }).catch(() => {});
+      showLocalParcelNotification(
+        `Colis ${activeParcel.trackingCode}`,
+        `${PARCEL_STATUS_META[targetStatus].shortLabel} — ${chosenPoint.city}`
       );
       setLastCompletedAlert({
         parcel: updatedParcelSnapshot,
@@ -747,14 +915,31 @@ export function AgentMobileView() {
           <>
             {/* Primary Mobile Scan Trigger + Search */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-              <button
-                type="button"
-                onClick={() => setScannerOpen(true)}
-                className="lg:col-span-5 flex items-center justify-center gap-3 py-4 px-5 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-base font-bold rounded-2xl transition-all min-h-[56px]"
-              >
-                <QrCode className="w-6 h-6" />
-                SCANNER UN COLIS
-              </button>
+              <div className="lg:col-span-5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBurstMode(false);
+                    setScannerOpen(true);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-2.5 py-4 px-4 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-sm sm:text-base font-bold rounded-2xl transition-all min-h-[56px]"
+                >
+                  <QrCode className="w-5 h-5" />
+                  SCANNER UN COLIS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBurstMode(true);
+                    setScannerOpen(true);
+                  }}
+                  title="Mode scan rafale continu"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-4 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-2xl min-h-[56px] whitespace-nowrap"
+                >
+                  <Zap className="w-4 h-4" />
+                  Rafale
+                </button>
+              </div>
 
               <form
                 onSubmit={(e) => {
@@ -981,6 +1166,160 @@ export function AgentMobileView() {
                   </button>
                 </div>
               </div>
+
+              {/* Multi-piece checklist */}
+              {(activeParcel.parcelCount || 1) > 1 && (
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900">
+                      Contrôle multi-pièces ({(activeParcel.scannedPieces || []).length}/{activeParcel.parcelCount})
+                    </span>
+                    <span className="text-slate-500">Cliquez ou scannez chaque sous-étiquette</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {Array.from({ length: activeParcel.parcelCount || 1 }, (_, i) => i + 1).map((n) => {
+                      const checked = (activeParcel.scannedPieces || []).includes(n);
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => void handleTogglePiece(activeParcel, n)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border min-h-[36px] transition-colors ${
+                            checked
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {checked ? '✓ ' : ''}Pièce {n}/{activeParcel.parcelCount}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Storage fee & Return to sender alert */}
+              {(() => {
+                const storage = computeStorageFees(activeParcel);
+                if (!storage.isOverdue && (!activeParcel.returnStatus || activeParcel.returnStatus === 'aucun')) {
+                  return null;
+                }
+                return (
+                  <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="text-amber-950 space-y-0.5">
+                      <div className="font-bold">
+                        {storage.isOverdue
+                          ? `Magasinage dépassé : ${storage.daysInAgency} j en agence (${storage.billableDays} j facturables · ${formatMGA(storage.feeMGA)})`
+                          : `Statut retour : ${activeParcel.returnStatus}`}
+                      </div>
+                      {activeParcel.returnStatus && activeParcel.returnStatus !== 'aucun' && (
+                        <div className="text-amber-800">
+                          Retour expéditeur : <span className="font-semibold">{activeParcel.returnStatus}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {(!activeParcel.returnStatus || activeParcel.returnStatus === 'aucun') && (
+                        <button
+                          type="button"
+                          disabled={savingReturn}
+                          onClick={() => void handleReturnToSender(activeParcel, 'demande')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-xl min-h-[36px]"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Retour expéditeur
+                        </button>
+                      )}
+                      {activeParcel.returnStatus === 'demande' && (
+                        <button
+                          type="button"
+                          disabled={savingReturn}
+                          onClick={() => void handleReturnToSender(activeParcel, 'retourne')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl min-h-[36px]"
+                        >
+                          Marquer retourné
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Partial payment tranches */}
+              {activeParcel.status !== 'annule' && (
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">Encaissements / Paiements partiels</span>
+                    <span className="tabular-nums font-semibold text-slate-700">
+                      Payé :{' '}
+                      <span className="text-emerald-700">
+                        {formatMGA(
+                          activeParcel.paidAmountMGA ??
+                            (activeParcel.paymentStatus === 'paye' ? activeParcel.priceMGA : 0)
+                        )}
+                      </span>{' '}
+                      · Reste :{' '}
+                      <span className="text-amber-800">
+                        {formatMGA(
+                          activeParcel.remainingAmountMGA ??
+                            (activeParcel.paymentStatus === 'paye' ? 0 : activeParcel.priceMGA)
+                        )}
+                      </span>
+                    </span>
+                  </div>
+                  {activePayments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {activePayments.map((pay) => (
+                        <span
+                          key={pay.id}
+                          className="px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-[11px] text-slate-700"
+                        >
+                          +{formatMGA(pay.amountMGA)} · {PAYMENT_METHOD_LABELS[pay.method]}
+                          {pay.reference ? ` (${pay.reference})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(activeParcel.remainingAmountMGA ?? (activeParcel.paymentStatus === 'paye' ? 0 : activeParcel.priceMGA)) > 0 && (
+                    <form onSubmit={(e) => void handleRecordPartialPayment(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        step={100}
+                        value={partialAmount}
+                        onChange={(e) => setPartialAmount(e.target.value)}
+                        placeholder="Montant Ar"
+                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                      />
+                      <select
+                        value={partialMethod}
+                        onChange={(e) => setPartialMethod(e.target.value as PaymentMethod)}
+                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                      >
+                        {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={partialRef}
+                        onChange={(e) => setPartialRef(e.target.value)}
+                        placeholder="Réf. Mobile Money (opt.)"
+                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingPartial || !isOnline}
+                        className="sm:col-span-3 px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold rounded-lg min-h-[38px]"
+                      >
+                        {savingPartial ? 'Enregistrement...' : 'Encaisser tranche'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
 
               {activeParcel.status === 'livre' || activeParcel.status === 'annule' ? (
                 <div className="p-4 bg-slate-50 rounded-xl text-sm text-slate-700">
@@ -1250,13 +1589,26 @@ export function AgentMobileView() {
               </div>
             )}
           </section>
+
+          <AgentExtensionsPanel
+            vehicles={vehicles}
+            actorUid={firebaseUser.uid}
+            actorName={profile?.displayName || firebaseUser.displayName || 'Agent'}
+            agencyId={currentAgency?.id || ''}
+            agencyName={currentAgency?.city || currentAgency?.name || 'Réseau'}
+            expectedDailyCashMGA={todayCashSummary.paidMGA}
+            notify={(msg, tone) => pushNotification(msg, tone === 'error' ? 'warning' : tone)}
+          />
         </>
       )}
 
       {scannerOpen && (
         <QrScannerModal
+          continuous={burstMode}
           onDetected={(code, method) => {
-            setScannerOpen(false);
+            if (!burstMode) {
+              setScannerOpen(false);
+            }
             setCodeQuery(code);
             void handleLookup(code, method);
           }}
