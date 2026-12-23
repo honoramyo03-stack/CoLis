@@ -45,6 +45,16 @@ function sortByCreatedAsc<T extends { createdAt?: unknown }>(rows: T[]): T[] {
   });
 }
 
+function dedupeById<T extends { id?: string }>(rows: T[]): T[] {
+  const seen = new Map<string, T>();
+  for (const row of rows) {
+    if (row.id) {
+      seen.set(row.id, row);
+    }
+  }
+  return Array.from(seen.values());
+}
+
 function handleSnapshotError(label: string, error: unknown): void {
   if (isFirestoreOfflineError(error)) {
     return;
@@ -98,13 +108,13 @@ export function subscribeDepartures(onUpdate: (rows: ScheduledDeparture[]) => vo
   return onSnapshot(
     query(collection(db, 'departures'), limit(60)),
     (snap) => {
-      const rows = snap.docs
-        .map((d) => d.data() as ScheduledDeparture)
-        .sort((a, b) =>
-          `${a.departureDate || ''} ${a.departureTime || ''}`.localeCompare(
-            `${b.departureDate || ''} ${b.departureTime || ''}`
-          )
-        );
+      const rows = dedupeById(
+        snap.docs.map((d) => ({ ...(d.data() as ScheduledDeparture), id: d.id }))
+      ).sort((a, b) =>
+        `${a.departureDate || ''} ${a.departureTime || ''}`.localeCompare(
+          `${b.departureDate || ''} ${b.departureTime || ''}`
+        )
+      );
       onUpdate(rows);
     },
     (err) => handleSnapshotError('departures', err)
@@ -263,9 +273,9 @@ export function subscribeVehicleExpenses(onUpdate: (rows: VehicleExpense[]) => v
   return onSnapshot(
     query(collection(db, 'vehicleExpenses'), limit(150)),
     (snap) => {
-      const rows = snap.docs
-        .map((d) => d.data() as VehicleExpense)
-        .sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || ''));
+      const rows = dedupeById(
+        snap.docs.map((d) => ({ ...(d.data() as VehicleExpense), id: d.id }))
+      ).sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || ''));
       onUpdate(rows);
     },
     (err) => handleSnapshotError('vehicleExpenses', err)

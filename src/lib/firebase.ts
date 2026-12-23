@@ -18,7 +18,7 @@ function createResilientFirestore(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -30,7 +30,7 @@ function createResilientFirestore(): Firestore {
       return initializeFirestore(
         app,
         {
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
         },
         firebaseConfig.firestoreDatabaseId
       );
@@ -131,5 +131,5 @@ async function testConnection() {
 if (typeof window !== 'undefined') {
   window.setTimeout(() => {
     void testConnection();
-  }, 1200);
+  }, 2500);
 }

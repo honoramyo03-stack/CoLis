@@ -241,7 +241,11 @@ export function AdminExtensionsPanel({
         },
         true
       );
-      setDepartures((prev) => [...prev, created]);
+      setDepartures((prev) =>
+        prev.some((d) => d.id === created.id)
+          ? prev.map((d) => (d.id === created.id ? created : d))
+          : [...prev, created]
+      );
       setDepNote('');
       notify('Départ publié sur l’espace public.', 'success');
     } catch {
@@ -288,7 +292,6 @@ export function AdminExtensionsPanel({
         message: advMessage,
         updatedByName: actorName,
       });
-      await loadAll();
       setAdvMessage('');
       setAdvWeather('');
       notify('Bulletin route RN5 publié sur l’espace public.', 'success');
@@ -319,7 +322,11 @@ export function AdminExtensionsPanel({
         createdByUid: actorUid,
         createdByName: actorName,
       });
-      setExpenses((prev) => [created, ...prev]);
+      setExpenses((prev) =>
+        prev.some((x) => x.id === created.id)
+          ? prev.map((x) => (x.id === created.id ? created : x))
+          : [created, ...prev]
+      );
       setExpAmount('');
       setExpDesc('');
       notify(`Dépense de ${formatMGA(amount)} ajoutée sur ${veh.plateNumber}.`, 'success');
