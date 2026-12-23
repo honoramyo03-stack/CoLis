@@ -142,7 +142,7 @@ export function LanguageToggle() {
       role="group"
       aria-label={`${scopeLabel} — FR / MG / EN`}
       title={scopeLabel}
-      className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-lg shrink-0 min-h-[36px]"
+      className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-lg shrink-0 min-h-[34px] sm:min-h-[36px]"
     >
       <Globe className="w-3.5 h-3.5 text-emerald-700 ml-1.5 mr-0.5 shrink-0 hidden sm:inline" aria-hidden="true" />
       {LOCALE_ORDER.map((code) => {
@@ -154,7 +154,7 @@ export function LanguageToggle() {
             onClick={() => setLocale(code)}
             aria-pressed={active}
             title={`${LOCALE_FULL_NAMES[code]} (${scopeLabel})`}
-            className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors whitespace-nowrap min-h-[28px] ${
+            className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-md transition-colors whitespace-nowrap min-h-[26px] sm:min-h-[28px] ${
               active
                 ? 'bg-emerald-700 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'

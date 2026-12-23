@@ -70,11 +70,12 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap min-h-[36px]"
+        aria-label="Installer l'application"
+        title="Installer l'application"
+        className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 sm:min-h-[36px]"
       >
-        <Download className="w-3.5 h-3.5" />
+        <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
         <span className="hidden sm:inline">Installer l&apos;app</span>
-        <span className="sm:hidden">Installer</span>
       </button>
     );
   }
@@ -85,9 +86,11 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap min-h-[36px]"
+          aria-label="Installer sur iOS"
+          title="Installer sur iOS"
+          className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 sm:min-h-[36px]"
         >
-          <Smartphone className="w-3.5 h-3.5" />
+          <Smartphone className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
           <span className="hidden sm:inline">Installer iOS</span>
         </button>
 
