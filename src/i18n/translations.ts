@@ -1157,6 +1157,20 @@ export const PHRASE_MAP: Record<string, PhrasePair> = {
   ],
   'Ex. Dernier dépôt 30 min avant le bac...': ['Oh. Farany fametrahana 30 min alohan’ny bac...', 'E.g. Last drop-off 30 min before ferry...'],
   'Ex. Fortes pluies, crue Simianona...': ['Oh. Orana be, tondradrano Simianona...', 'E.g. Heavy rain, Simianona river flooding...'],
+  'Payer ce colis via Mobile Money': ['Aloavy amin’ny Mobile Money ity entana ity', 'Pay for this parcel via Mobile Money'],
+  'Payer via Mobile': ['Aloavy amin’ny Mobile', 'Pay via Mobile'],
+  'Numéro / Compte': ['Laharana / Kaonty', 'Number / Account'],
+  'Nom du titulaire': ['Anaran’ny tompony', 'Account holder name'],
+  'Copier': ['Adika', 'Copy'],
+  'Copié': ['Voadika', 'Copied'],
+  'Comptes paiement': ['Kaonty fandoavana', 'Payment accounts'],
+  'Ajouter un compte de paiement': ['Manampy kaonty fandoavana', 'Add a payment account'],
+  'Modifier le compte de paiement': ['Hanova ny kaonty fandoavana', 'Edit payment account'],
+  'Numéro par défaut': ['Laharana fototra', 'Default number'],
+  'Par défaut': ['Fototra', 'Default'],
+  'Actif (visible)': ['Miasa (hita)', 'Active (visible)'],
+  'Enregistrer ce compte': ['Tehirizo ity kaonty ity', 'Save account'],
+  'Toutes les agences (numéro global)': ['Ny masoivoho rehetra (laharana iray)', 'All agencies (global number)'],
 };
 
 interface DynamicRule {

@@ -19,6 +19,7 @@ function createResilientFirestore(): Firestore {
       app,
       {
         experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -31,6 +32,7 @@ function createResilientFirestore(): Firestore {
         app,
         {
           experimentalAutoDetectLongPolling: true,
+          ignoreUndefinedProperties: true,
         },
         firebaseConfig.firestoreDatabaseId
       );

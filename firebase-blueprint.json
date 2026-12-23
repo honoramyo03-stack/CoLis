@@ -600,6 +600,27 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "trackingCode", "amountMGA", "method", "actorUid", "createdAt"]
+    },
+    "PaymentAccount": {
+      "title": "PaymentAccount",
+      "description": "Coordonnées d'encaissement publiques de l'entreprise (numéros MVola, Orange Money, Airtel Money, banque, nom du titulaire et consignes).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "method": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "accountNumber": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "accountName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "agencyId": { "type": "string", "maxLength": 64 },
+        "agencyName": { "type": "string", "maxLength": 120 },
+        "ussdCode": { "type": "string", "maxLength": 40 },
+        "instructions": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "method", "label", "accountNumber", "accountName", "isActive", "updatedAt"]
     }
   },
   "firestore": {
@@ -738,6 +759,10 @@
     "/disputes/{disputeId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/EntityPhoto" },
       "description": "Photos justificatives attachées à une réclamation/litige."
+    },
+    "/paymentAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/PaymentAccount" },
+      "description": "Coordonnées publiques de paiement (MVola, Orange Money, Airtel Money, banque) affichées automatiquement aux clients et agents."
     }
   }
 }

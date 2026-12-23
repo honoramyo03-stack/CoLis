@@ -15,12 +15,14 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   CashHandover,
   CashHandoverStatus,
+  DEFAULT_USSD_HINTS,
   DeliveryRating,
   EntityPhoto,
   FraudAlert,
   FraudAlertType,
   Parcel,
   ParcelPayment,
+  PaymentAccount,
   PaymentMethod,
   RoadAdvisory,
   ScheduledDeparture,
@@ -618,4 +620,90 @@ export function parsePieceCode(raw: string): { baseCode: string; pieceNumber: nu
     }
   }
   return { baseCode: cleaned, pieceNumber: null };
+}
+
+// --- Payment Accounts (company receiving numbers for MVola / Orange / Airtel / Bank) ---
+
+export function findBestPaymentAccount(
+  accounts: PaymentAccount[],
+  method: string,
+  agencyId?: string
+): PaymentAccount | null {
+  const norm = method.trim().toLowerCase();
+  if (!norm) return null;
+  const active = accounts.filter(
+    (a) => a.isActive && a.method.trim().toLowerCase() === norm
+  );
+  if (active.length === 0) return null;
+
+  if (agencyId) {
+    const agencyDefault = active.find((a) => a.agencyId === agencyId && a.isDefault);
+    if (agencyDefault) return agencyDefault;
+    const agencyAny = active.find((a) => a.agencyId === agencyId);
+    if (agencyAny) return agencyAny;
+  }
+
+  const globalDefault = active.find((a) => !a.agencyId && a.isDefault);
+  if (globalDefault) return globalDefault;
+  const globalAny = active.find((a) => !a.agencyId);
+  if (globalAny) return globalAny;
+  return active.find((a) => a.isDefault) || active[0];
+}
+
+export async function fetchPaymentAccounts(): Promise<PaymentAccount[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'paymentAccounts'), limit(60)));
+    return snap.docs
+      .map((d) => ({ ...(d.data() as PaymentAccount), id: d.id }))
+      .sort((a, b) => {
+        if (Boolean(b.isDefault) !== Boolean(a.isDefault)) {
+          return b.isDefault ? 1 : -1;
+        }
+        return (a.sortOrder ?? 99) - (b.sortOrder ?? 99);
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'paymentAccounts');
+  }
+}
+
+export async function savePaymentAccount(
+  account: Omit<PaymentAccount, 'updatedAt'>,
+  isNew: boolean
+): Promise<PaymentAccount> {
+  const id = account.id || makeExtId('PAYACC');
+  const method = account.method.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+  const payload: Omit<PaymentAccount, 'updatedAt'> = {
+    id,
+    method: method || 'mvola',
+    label: account.label.trim().slice(0, 120),
+    accountNumber: account.accountNumber.trim().slice(0, 64),
+    accountName: account.accountName.trim().slice(0, 140),
+    agencyId: (account.agencyId || '').trim().slice(0, 64),
+    agencyName: (account.agencyName || '').trim().slice(0, 120),
+    ussdCode: (account.ussdCode || DEFAULT_USSD_HINTS[method] || '').trim().slice(0, 40),
+    instructions: (account.instructions || '').trim().slice(0, 300),
+    isActive: Boolean(account.isActive),
+    isDefault: Boolean(account.isDefault),
+    sortOrder: Math.max(0, Math.min(999, Math.round(Number(account.sortOrder ?? 10)))),
+  };
+
+  try {
+    const ref = doc(db, 'paymentAccounts', id);
+    if (isNew) {
+      await setDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+    } else {
+      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+    }
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `paymentAccounts/${id}`);
+  }
+}
+
+export async function deletePaymentAccount(accountId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'paymentAccounts', accountId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `paymentAccounts/${accountId}`);
+  }
 }

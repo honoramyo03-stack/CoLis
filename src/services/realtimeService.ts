@@ -18,6 +18,7 @@ import {
   FraudAlert,
   Parcel,
   ParcelEvent,
+  PaymentAccount,
   RoadAdvisory,
   ScheduledDeparture,
   Tariff,
@@ -289,5 +290,23 @@ export function subscribeDeliveryRatings(onUpdate: (rows: DeliveryRating[]) => v
       onUpdate(sortByTimestampDesc(snap.docs.map((d) => d.data() as DeliveryRating)));
     },
     (err) => handleSnapshotError('deliveryRatings', err)
+  );
+}
+
+export function subscribePaymentAccounts(onUpdate: (rows: PaymentAccount[]) => void): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'paymentAccounts'), limit(60)),
+    (snap) => {
+      const rows = dedupeById(
+        snap.docs.map((d) => ({ ...(d.data() as PaymentAccount), id: d.id }))
+      ).sort((a, b) => {
+        if (Boolean(b.isDefault) !== Boolean(a.isDefault)) {
+          return b.isDefault ? 1 : -1;
+        }
+        return (a.sortOrder ?? 99) - (b.sortOrder ?? 99);
+      });
+      onUpdate(rows);
+    },
+    (err) => handleSnapshotError('paymentAccounts', err)
   );
 }

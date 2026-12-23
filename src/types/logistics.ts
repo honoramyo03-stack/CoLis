@@ -29,6 +29,28 @@ export type TransportMode = BuiltinTransportMode | (string & {});
 export type BuiltinPaymentMethod = 'especes' | 'mvola' | 'orange_money' | 'airtel_money' | 'a_la_livraison';
 export type PaymentMethod = BuiltinPaymentMethod | (string & {});
 
+export interface PaymentAccount {
+  id: string;
+  method: string;
+  label: string;
+  accountNumber: string;
+  accountName: string;
+  agencyId?: string;
+  agencyName?: string;
+  ussdCode?: string;
+  instructions?: string;
+  isActive: boolean;
+  isDefault?: boolean;
+  sortOrder?: number;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_USSD_HINTS: Record<string, string> = {
+  mvola: '#111*1#',
+  orange_money: '#144#',
+  airtel_money: '#444#',
+};
+
 export type BuiltinVehicleType = 'camion' | 'fourgon' | 'taxi_brousse' | 'moto';
 export type VehicleType = BuiltinVehicleType | (string & {});
 

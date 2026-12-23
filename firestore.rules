@@ -811,6 +811,24 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
+    function isValidPaymentAccount(data) {
+      return data.keys().hasAll(['id', 'method', 'label', 'accountNumber', 'accountName', 'isActive', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'method', 'label', 'accountNumber', 'accountName', 'agencyId', 'agencyName', 'ussdCode', 'instructions', 'isActive', 'isDefault', 'sortOrder', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.method) && data.method.size() >= 2 && data.method.size() <= 64
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 120
+        && data.accountNumber is string && data.accountNumber.size() >= 3 && data.accountNumber.size() <= 64
+        && data.accountName is string && data.accountName.size() >= 2 && data.accountName.size() <= 140
+        && (!('agencyId' in data) || (data.agencyId is string && data.agencyId.size() <= 64))
+        && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 120))
+        && (!('ussdCode' in data) || (data.ussdCode is string && data.ussdCode.size() <= 40))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 300))
+        && data.isActive is bool
+        && (!('isDefault' in data) || data.isDefault is bool)
+        && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 999))
+        && isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection Rules ---
 
     match /users/{uid} {
@@ -1348,6 +1366,20 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/parcels/$(incoming().trackingCode)).data.createdByUid == request.auth.uid;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(ratingId);
+    }
+
+    match /paymentAccounts/{accountId} {
+      allow get: if isValidId(accountId);
+      allow list: if true;
+      allow create: if (isAdmin() || hasPerm('manage_tariffs') || hasPerm('manage_agencies')) && isValidId(accountId)
+        && isValidPaymentAccount(incoming())
+        && incoming().id == accountId
+        && incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || hasPerm('manage_tariffs') || hasPerm('manage_agencies')) && isValidId(accountId)
+        && isValidPaymentAccount(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if (isAdmin() || hasPerm('manage_tariffs') || hasPerm('manage_agencies')) && isValidId(accountId);
     }
   }
 }

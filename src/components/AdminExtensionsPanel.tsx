@@ -17,7 +17,9 @@ import {
   Star,
   Trash2,
   Upload,
+  Wallet,
 } from 'lucide-react';
+import { AdminPaymentAccountsTab } from './AdminPaymentAccountsTab';
 import {
   addVehicleExpense,
   deleteDeparture,
@@ -41,6 +43,7 @@ import {
   subscribeDeliveryRatings,
   subscribeDepartures,
   subscribeFraudAlerts,
+  subscribePaymentAccounts,
   subscribeRoadAdvisories,
   subscribeVehicleExpenses,
 } from '../services/realtimeService';
@@ -57,6 +60,7 @@ import {
   FRAUD_ALERT_LABELS,
   FraudAlert,
   Parcel,
+  PaymentAccount,
   ROAD_STATUS_META,
   RoadAdvisory,
   RoadStatus,
@@ -82,7 +86,7 @@ interface AdminExtensionsPanelProps {
   onRefreshParcels: () => Promise<void> | void;
 }
 
-type ExtTab = 'departures' | 'finance' | 'cash' | 'sla' | 'fraud' | 'b2b';
+type ExtTab = 'departures' | 'accounts' | 'finance' | 'cash' | 'sla' | 'fraud' | 'b2b';
 
 const RN5_DEFAULT_SEGMENTS = [
   { fromCity: 'Antananarivo', toCity: 'Toamasina', label: 'RN2 Antananarivo — Toamasina' },
@@ -110,6 +114,7 @@ export function AdminExtensionsPanel({
   const [handovers, setHandovers] = useState<CashHandover[]>([]);
   const [fraudAlerts, setFraudAlerts] = useState<FraudAlert[]>([]);
   const [ratings, setRatings] = useState<DeliveryRating[]>([]);
+  const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
 
   // Departure form
   const [depOriginId, setDepOriginId] = useState('');
@@ -189,6 +194,7 @@ export function AdminExtensionsPanel({
       subscribeCashHandovers(setHandovers),
       subscribeFraudAlerts(setFraudAlerts),
       subscribeDeliveryRatings(setRatings),
+      subscribePaymentAccounts(setPaymentAccounts),
     ];
     return () => {
       unsubs.forEach((u) => u());
@@ -539,6 +545,7 @@ export function AdminExtensionsPanel({
       nifStat: cust.nifStat,
       discountPercent: cust.b2bDiscountPercent || 0,
       parcels: monthParcels,
+      paymentAccounts,
     });
     notify(`Facture PDF générée (${monthParcels.length} colis).`, 'success');
   };
@@ -590,6 +597,11 @@ export function AdminExtensionsPanel({
         {(
           [
             { id: 'departures', label: 'Départs & Route RN5', icon: <Calendar className="w-3.5 h-3.5" /> },
+            {
+              id: 'accounts',
+              label: `Comptes paiement${paymentAccounts.length ? ` (${paymentAccounts.length})` : ''}`,
+              icon: <Wallet className="w-3.5 h-3.5" />,
+            },
             { id: 'finance', label: 'Dépenses & Rentabilité', icon: <Fuel className="w-3.5 h-3.5" /> },
             {
               id: 'cash',
@@ -1410,6 +1422,15 @@ export function AdminExtensionsPanel({
             </form>
           </div>
         </div>
+      )}
+
+      {/* ACCOUNTS: COMPANY MOBILE MONEY & BANK RECEIVING ACCOUNTS */}
+      {tab === 'accounts' && (
+        <AdminPaymentAccountsTab
+          accounts={paymentAccounts}
+          agencies={agencies}
+          notify={notify}
+        />
       )}
     </div>
   );

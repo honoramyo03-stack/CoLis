@@ -5,6 +5,7 @@ import {
   PARCEL_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
+  PaymentAccount,
   Parcel,
   formatDateTime,
   formatMGA,
@@ -681,6 +682,7 @@ export function downloadB2BInvoicePdf(params: {
   monthLabel: string;
   discountPercent: number;
   parcels: Parcel[];
+  paymentAccounts?: PaymentAccount[];
 }): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -779,6 +781,30 @@ export function downloadB2BInvoicePdf(params: {
   doc.setTextColor(4, 120, 87);
   doc.text('NET A PAYER :', margin + 110, y);
   doc.text(cleanPdfText(formatMGA(netTotal)), pageWidth - margin, y, { align: 'right' });
+
+  const activeAccs = (params.paymentAccounts || []).filter((a) => a.isActive);
+  if (activeAccs.length > 0) {
+    y += 12;
+    if (y > pageHeight - 30) {
+      doc.addPage();
+      y = 18;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Coordonnees de paiement :', margin, y);
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(51, 65, 85);
+    for (const acc of activeAccs.slice(0, 6)) {
+      const line = `${acc.label} : ${acc.accountNumber} — Titulaire : ${acc.accountName}${
+        acc.ussdCode ? ` (USSD ${acc.ussdCode})` : ''
+      }`;
+      doc.text(cleanPdfText(line), margin, y);
+      y += 4.5;
+    }
+  }
 
   savePdfBlob(doc, `facture-b2b-${cleanPdfText(params.invoiceNumber)}.pdf`);
 }

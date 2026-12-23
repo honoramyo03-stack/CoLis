@@ -177,24 +177,40 @@ export async function allocateDailyTrackingCode(): Promise<string> {
   try {
     const nextSeq = await runTransaction(db, async (tx) => {
       const snap = await tx.get(counterRef);
+      let candidate = snap.exists() ? Number(snap.data().lastSeq || 0) + 1 : 1;
+
+      // Skip any tracking code that already exists (e.g., if daily counter was reset/deleted)
+      let freeFound = false;
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        if (candidate > 5000) {
+          throw new Error(`Limite journalière de 5000 colis atteinte pour le ${dateKey}.`);
+        }
+        const code = `${dateKey}-${String(candidate).padStart(4, '0')}`;
+        const existingPublic = await tx.get(doc(db, 'trackingPublic', code));
+        if (!existingPublic.exists()) {
+          freeFound = true;
+          break;
+        }
+        candidate += 1;
+      }
+
+      if (!freeFound) {
+        throw new Error(`Impossible d'allouer un code de suivi libre pour le ${dateKey}.`);
+      }
+
       if (!snap.exists()) {
         tx.set(counterRef, {
           dateKey,
-          lastSeq: 1,
+          lastSeq: candidate,
           updatedAt: serverTimestamp(),
         });
-        return 1;
+      } else {
+        tx.update(counterRef, {
+          lastSeq: candidate,
+          updatedAt: serverTimestamp(),
+        });
       }
-      const current = Number(snap.data().lastSeq || 0);
-      const next = current + 1;
-      if (next > 5000) {
-        throw new Error(`Limite journalière de 5000 colis atteinte pour le ${dateKey}.`);
-      }
-      tx.update(counterRef, {
-        lastSeq: next,
-        updatedAt: serverTimestamp(),
-      });
-      return next;
+      return candidate;
     });
 
     return `${dateKey}-${String(nextSeq).padStart(4, '0')}`;
@@ -1013,43 +1029,52 @@ export async function createParcel(
   const eventId = makeId('EVT');
   const logId = makeId('LOG');
 
+  const safeWeight = Number.isFinite(Number(input.weightKg)) ? Math.max(0.1, Math.min(25000, Number(input.weightKg))) : 1;
+  const safeCount = Number.isFinite(Number(input.parcelCount)) ? Math.max(1, Math.min(1000, Math.round(Number(input.parcelCount)))) : 1;
+  const safePrice = Number.isFinite(Number(input.priceMGA)) ? Math.max(0, Math.round(Number(input.priceMGA))) : 0;
+  const safeDeclared = Number.isFinite(Number(input.declaredValueMGA)) ? Math.max(0, Number(input.declaredValueMGA)) : 0;
+  const safePhoto =
+    input.parcelPhotoDataUrl && input.parcelPhotoDataUrl.length <= 940000
+      ? input.parcelPhotoDataUrl
+      : '';
+
   const parcelDoc: Parcel = {
     trackingCode,
-    originAgencyId: input.originAgency.id,
-    originAgencyName: input.originAgency.name,
-    destinationAgencyId: input.destinationAgency.id,
-    destinationAgencyName: input.destinationAgency.name,
-    currentAgencyId: input.originAgency.id,
-    currentAgencyName: input.originAgency.name,
-    senderName: input.senderName.trim(),
-    senderPhone: input.senderPhone.trim(),
-    recipientName: input.recipientName.trim(),
-    recipientPhone: input.recipientPhone.trim(),
-    deliveryAddress: input.deliveryAddress.trim(),
-    pickupPoint: input.pickupPoint.trim(),
-    contentDescription: input.contentDescription.trim(),
-    parcelCount: Math.max(1, Math.round(input.parcelCount)),
-    weightKg: Math.max(0.1, Number(input.weightKg)),
-    dimensions: input.dimensions.trim(),
-    declaredValueMGA: Math.max(0, Number(input.declaredValueMGA || 0)),
-    fragile: input.fragile,
-    transportMode: input.transportMode,
-    priceMGA: Math.max(0, Math.round(input.priceMGA)),
-    paymentMethod: input.paymentMethod,
+    originAgencyId: input.originAgency.id.slice(0, 64),
+    originAgencyName: input.originAgency.name.slice(0, 120),
+    destinationAgencyId: input.destinationAgency.id.slice(0, 64),
+    destinationAgencyName: input.destinationAgency.name.slice(0, 120),
+    currentAgencyId: input.originAgency.id.slice(0, 64),
+    currentAgencyName: input.originAgency.name.slice(0, 120),
+    senderName: input.senderName.trim().slice(0, 140),
+    senderPhone: input.senderPhone.trim().slice(0, 40),
+    recipientName: input.recipientName.trim().slice(0, 140),
+    recipientPhone: input.recipientPhone.trim().slice(0, 40),
+    deliveryAddress: input.deliveryAddress.trim().slice(0, 240),
+    pickupPoint: input.pickupPoint.trim().slice(0, 140),
+    contentDescription: input.contentDescription.trim().slice(0, 400),
+    parcelCount: safeCount,
+    weightKg: safeWeight,
+    dimensions: input.dimensions.trim().slice(0, 64),
+    declaredValueMGA: safeDeclared,
+    fragile: Boolean(input.fragile),
+    transportMode: String(input.transportMode || 'standard').slice(0, 64),
+    priceMGA: safePrice,
+    paymentMethod: String(input.paymentMethod || 'especes').slice(0, 64),
     paymentStatus: isStaffRole(actor.role, actor.permissions) ? input.paymentStatus : 'non_paye',
     receiptNumber,
     pickupCode,
     status,
-    assignedAgentUid: actor.uid,
-    assignedAgentName: actor.displayName,
-    assignedVehicleId: input.assignedVehicleId || '',
-    assignedVehiclePlate: input.assignedVehiclePlate || '',
-    parcelPhotoDataUrl: input.parcelPhotoDataUrl || '',
-    internalComments: input.internalComments || '',
+    assignedAgentUid: actor.uid.slice(0, 128),
+    assignedAgentName: actor.displayName.slice(0, 120),
+    assignedVehicleId: (input.assignedVehicleId || '').slice(0, 64),
+    assignedVehiclePlate: (input.assignedVehiclePlate || '').slice(0, 32),
+    parcelPhotoDataUrl: safePhoto,
+    internalComments: (input.internalComments || '').slice(0, 1000),
     disputeStatus: 'aucun',
     isArchived: false,
-    ...(typeof input.photoCount === 'number' && input.photoCount > 0 ? { photoCount: input.photoCount } : {}),
-    createdByUid: actor.uid,
+    ...(typeof input.photoCount === 'number' && input.photoCount > 0 ? { photoCount: Math.min(10000, Math.round(input.photoCount)) } : {}),
+    createdByUid: actor.uid.slice(0, 128),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1124,7 +1149,10 @@ export async function createParcel(
     batch.set(doc(db, 'trackingPublic', trackingCode, 'events', eventId), publicEventDoc);
     batch.set(doc(db, 'activityLogs', logId), logDoc);
 
-    const vaultParcel = buildVaultDoc(
+    await batch.commit();
+
+    // Non-blocking vault copy so an archive quirk never blocks parcel registration
+    void recordToVault(
       'parcel',
       trackingCode,
       'create',
@@ -1134,12 +1162,8 @@ export async function createParcel(
         actorName: actor.displayName,
         summary: `${trackingCode} · ${parcelDoc.senderName} → ${parcelDoc.recipientName}`,
       }
-    );
-    if (vaultParcel) {
-      batch.set(doc(db, 'vaultArchive', vaultParcel.id), vaultParcel);
-    }
+    ).catch(() => {});
 
-    await batch.commit();
     return parcelDoc;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `parcels/${trackingCode}`);

@@ -47,6 +47,7 @@ import {
   subscribeAgencies,
   subscribeCheckpoints,
   subscribeParcelEvents,
+  subscribePaymentAccounts,
   subscribeStaffParcels,
   subscribeVehicles,
 } from '../services/realtimeService';
@@ -70,6 +71,7 @@ import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   ParcelStatus,
+  PaymentAccount,
   PaymentMethod,
   PaymentStatus,
   ROLE_LABELS,
@@ -103,6 +105,8 @@ import {
   transitPlacesMatch,
 } from '../utils/transitRoute';
 
+import { MobilePaymentInfoCard, isDirectTransferMethod } from '../components/MobilePaymentInfoCard';
+
 export function AgentMobileView() {
   const { firebaseUser, profile, effectiveRole, effectivePermissions, effectiveAgencyId, catalogOptions } = useAuth();
   const { pushNotification } = useNotification();
@@ -122,6 +126,7 @@ export function AgentMobileView() {
   const [partialMethod, setPartialMethod] = useState<PaymentMethod>('especes');
   const [partialRef, setPartialRef] = useState('');
   const [savingPartial, setSavingPartial] = useState(false);
+  const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
   const [savingReturn, setSavingReturn] = useState(false);
   const activeParcelCodeRef = useRef<string>('');
   activeParcelCodeRef.current = activeParcel?.trackingCode || '';
@@ -230,6 +235,7 @@ export function AgentMobileView() {
     const unsubAg = subscribeAgencies(setAgencies);
     const unsubCp = subscribeCheckpoints(setCheckpoints);
     const unsubVh = subscribeVehicles(setVehicles);
+    const unsubPay = subscribePaymentAccounts(setPaymentAccounts);
     const unsubPx = subscribeStaffParcels((liveParcels) => {
       setParcels(liveParcels);
       const openCode = activeParcelCodeRef.current;
@@ -244,6 +250,7 @@ export function AgentMobileView() {
       unsubAg();
       unsubCp();
       unsubVh();
+      unsubPay();
       unsubPx();
     };
   }, [agentUid, staffAllowed]);
@@ -1320,42 +1327,59 @@ export function AgentMobileView() {
                     </div>
                   )}
                   {(activeParcel.remainingAmountMGA ?? (activeParcel.paymentStatus === 'paye' ? 0 : activeParcel.priceMGA)) > 0 && (
-                    <form onSubmit={(e) => void handleRecordPartialPayment(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                      <input
-                        type="number"
-                        min={1}
-                        step={100}
-                        value={partialAmount}
-                        onChange={(e) => setPartialAmount(e.target.value)}
-                        placeholder="Montant Ar"
-                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
-                      />
-                      <select
-                        value={partialMethod}
-                        onChange={(e) => setPartialMethod(e.target.value as PaymentMethod)}
-                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
-                      >
-                        {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        value={partialRef}
-                        onChange={(e) => setPartialRef(e.target.value)}
-                        placeholder="Réf. Mobile Money (opt.)"
-                        className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={savingPartial || !isOnline}
-                        className="sm:col-span-3 px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold rounded-lg min-h-[38px]"
-                      >
-                        {savingPartial ? 'Enregistrement...' : 'Encaisser tranche'}
-                      </button>
-                    </form>
+                    <div className="space-y-2.5">
+                      <form onSubmit={(e) => void handleRecordPartialPayment(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          step={100}
+                          value={partialAmount}
+                          onChange={(e) => setPartialAmount(e.target.value)}
+                          placeholder="Montant Ar"
+                          className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                        />
+                        <select
+                          value={partialMethod}
+                          onChange={(e) => setPartialMethod(e.target.value as PaymentMethod)}
+                          className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                        >
+                          {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
+                            <option key={k} value={k}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={partialRef}
+                          onChange={(e) => setPartialRef(e.target.value)}
+                          placeholder="Réf. Mobile Money (opt.)"
+                          className="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs min-h-[38px]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingPartial || !isOnline}
+                          className="sm:col-span-3 px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold rounded-lg min-h-[38px]"
+                        >
+                          {savingPartial ? 'Enregistrement...' : 'Encaisser tranche'}
+                        </button>
+                      </form>
+                      {isDirectTransferMethod(partialMethod) && (
+                        <MobilePaymentInfoCard
+                          accounts={paymentAccounts}
+                          method={partialMethod}
+                          agencyId={effectiveAgencyId || activeParcel.currentAgencyId || activeParcel.originAgencyId}
+                          amountMGA={
+                            Number(partialAmount) > 0
+                              ? Number(partialAmount)
+                              : activeParcel.remainingAmountMGA ??
+                                (activeParcel.paymentStatus === 'paye' ? 0 : activeParcel.priceMGA)
+                          }
+                          trackingCode={activeParcel.trackingCode}
+                          compact
+                        />
+                      )}
+                    </div>
                   )}
                 </div>
               )}
