@@ -37,6 +37,14 @@ import {
 } from '../services/extensionsService';
 import { createParcel, getTodayDateKey } from '../services/logisticsService';
 import {
+  subscribeCashHandovers,
+  subscribeDeliveryRatings,
+  subscribeDepartures,
+  subscribeFraudAlerts,
+  subscribeRoadAdvisories,
+  subscribeVehicleExpenses,
+} from '../services/realtimeService';
+import {
   Agency,
   CashHandover,
   CashHandoverStatus,
@@ -173,8 +181,19 @@ export function AdminExtensionsPanel({
   };
 
   useEffect(() => {
-    void loadAll();
-  }, []);
+    if (!actorUid) return;
+    const unsubs = [
+      subscribeDepartures(setDepartures),
+      subscribeRoadAdvisories(setAdvisories),
+      subscribeVehicleExpenses(setExpenses),
+      subscribeCashHandovers(setHandovers),
+      subscribeFraudAlerts(setFraudAlerts),
+      subscribeDeliveryRatings(setRatings),
+    ];
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [actorUid]);
 
   useEffect(() => {
     if (!depOriginId && agencies.length > 0) {

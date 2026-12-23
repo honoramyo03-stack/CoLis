@@ -30,13 +30,21 @@ import { useI18n } from '../contexts/I18nContext';
 import { useNotification } from '../contexts/NotificationContext';
 import {
   fetchDeliveryRatings,
-  fetchDepartures,
-  fetchRoadAdvisories,
-  fetchVehicleLocations,
   requestBrowserNotificationPermission,
+  showLocalParcelNotification,
   submitDeliveryRating,
   uploadDisputePhotos,
 } from '../services/extensionsService';
+import {
+  subscribeAgencies,
+  subscribeCheckpoints,
+  subscribeDepartures,
+  subscribeMyParcels,
+  subscribePublicTracking,
+  subscribeRoadAdvisories,
+  subscribeTariffs,
+  subscribeVehicleLocations,
+} from '../services/realtimeService';
 import { buildParcelAlertMessage, buildWhatsAppUrl } from '../utils/clientAlert';
 import { getNavIndex, navigateWithHistory, URL_SYNC_EVENT } from '../utils/historyNav';
 import { buildRoutePreviewStops } from '../utils/transitRoute';
@@ -188,22 +196,10 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   const [disputePhone, setDisputePhone] = useState('');
   const [disputePhotos, setDisputePhotos] = useState<PendingPhotoItem[]>([]);
 
+  // Real-time public corridor data (zero PII, bounded queries)
   useEffect(() => {
-    void (async () => {
-      const [ag, tf, cp, deps, advs, locs] = await Promise.all([
-        fetchAgencies(),
-        fetchTariffs(),
-        fetchCheckpoints().catch(() => []),
-        fetchDepartures().catch(() => []),
-        fetchRoadAdvisories().catch(() => []),
-        fetchVehicleLocations().catch(() => []),
-      ]);
+    const unsubAg = subscribeAgencies((ag) => {
       setAgencies(ag);
-      setTariffs(tf);
-      setCheckpoints(cp);
-      setDepartures(deps);
-      setRoadAdvisories(advs);
-      setVehicleLocations(locs);
       if (ag.length > 0) {
         const firstId = ag[0].id;
         const lastId = ag[ag.length - 1].id;
@@ -212,21 +208,63 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
         setReqOriginId((prev) => prev || firstId);
         setReqDestId((prev) => prev || lastId);
       }
-    })();
+    });
+    const unsubTf = subscribeTariffs(setTariffs);
+    const unsubCp = subscribeCheckpoints(setCheckpoints);
+    const unsubDep = subscribeDepartures(setDepartures);
+    const unsubAdv = subscribeRoadAdvisories(setRoadAdvisories);
+    const unsubLoc = subscribeVehicleLocations(setVehicleLocations);
+    return () => {
+      unsubAg();
+      unsubTf();
+      unsubCp();
+      unsubDep();
+      unsubAdv();
+      unsubLoc();
+    };
   }, []);
 
+  // Real-time tracking updates for the currently viewed parcel
+  const lastTrackedStatusRef = useRef<string>('');
   useEffect(() => {
-    if (firebaseUser) {
-      setReqSenderName(profile?.displayName || firebaseUser.displayName || '');
-      void fetchParcels(effectiveRole, firebaseUser.uid, effectivePermissions).then(setMyParcels).catch(() => {});
-      void fetchDisputes(false, firebaseUser.uid).then(setMyDisputes).catch(() => {});
-      void fetchDeliveryRatings(false, firebaseUser.uid).then(setMyRatings).catch(() => {});
-    } else {
+    if (!searchedCode) {
+      lastTrackedStatusRef.current = '';
+      return;
+    }
+    return subscribePublicTracking(searchedCode, ({ tracking: liveTracking, events: liveEvents }) => {
+      if (liveTracking) {
+        if (lastTrackedStatusRef.current && lastTrackedStatusRef.current !== liveTracking.status) {
+          const statusLabel = PARCEL_STATUS_META[liveTracking.status]?.shortLabel || liveTracking.status;
+          pushNotification(`Mise à jour en direct (${liveTracking.trackingCode}) : ${statusLabel}`, 'info');
+          showLocalParcelNotification(
+            `Colis ${liveTracking.trackingCode}`,
+            `${statusLabel} — ${liveTracking.currentCheckpoint || ''}`
+          );
+        }
+        lastTrackedStatusRef.current = liveTracking.status;
+        setTracking(liveTracking);
+        setEvents(liveEvents);
+      }
+    });
+  }, [searchedCode]);
+
+  // Real-time client parcels when signed in
+  const currentUid = firebaseUser?.uid || '';
+  useEffect(() => {
+    if (!currentUid) {
       setMyParcels([]);
       setMyDisputes([]);
       setMyRatings([]);
+      return;
     }
-  }, [firebaseUser, profile, effectiveRole, effectivePermissions]);
+    setReqSenderName(profile?.displayName || firebaseUser?.displayName || '');
+    void fetchDisputes(false, currentUid).then(setMyDisputes).catch(() => {});
+    void fetchDeliveryRatings(false, currentUid).then(setMyRatings).catch(() => {});
+    const unsubMy = subscribeMyParcels(currentUid, setMyParcels);
+    return () => {
+      unsubMy();
+    };
+  }, [currentUid, profile?.displayName]);
 
   const performLookup = useCallback(
     async (code: string, options?: { syncHistory?: boolean }) => {

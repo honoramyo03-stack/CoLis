@@ -44,6 +44,13 @@ import {
   updateParcelScannedPieces,
 } from '../services/extensionsService';
 import {
+  subscribeAgencies,
+  subscribeCheckpoints,
+  subscribeParcelEvents,
+  subscribeStaffParcels,
+  subscribeVehicles,
+} from '../services/realtimeService';
+import {
   fetchAgencies,
   fetchCheckpoints,
   fetchParcelByCode,
@@ -214,7 +221,39 @@ export function AgentMobileView() {
 
   useEffect(() => {
     void loadOperationalData();
-  }, [firebaseUser, effectiveRole, staffAllowed, effectivePermissions]);
+  }, [firebaseUser?.uid, effectiveRole, staffAllowed]);
+
+  // Real-time staff operational updates (queue, agencies, checkpoints, vehicles)
+  const agentUid = firebaseUser?.uid || '';
+  useEffect(() => {
+    if (!agentUid || !staffAllowed) return;
+    const unsubAg = subscribeAgencies(setAgencies);
+    const unsubCp = subscribeCheckpoints(setCheckpoints);
+    const unsubVh = subscribeVehicles(setVehicles);
+    const unsubPx = subscribeStaffParcels((liveParcels) => {
+      setParcels(liveParcels);
+      const openCode = activeParcelCodeRef.current;
+      if (openCode) {
+        const updated = liveParcels.find((p) => p.trackingCode === openCode);
+        if (updated) {
+          setActiveParcel(updated);
+        }
+      }
+    });
+    return () => {
+      unsubAg();
+      unsubCp();
+      unsubVh();
+      unsubPx();
+    };
+  }, [agentUid, staffAllowed]);
+
+  // Real-time events for the currently inspected parcel
+  const openParcelCode = activeParcel?.trackingCode || '';
+  useEffect(() => {
+    if (!agentUid || !staffAllowed || !openParcelCode) return;
+    return subscribeParcelEvents(openParcelCode, setActiveEvents);
+  }, [agentUid, staffAllowed, openParcelCode]);
 
   const handleManualOfflineSync = async () => {
     if (!isOnline) {

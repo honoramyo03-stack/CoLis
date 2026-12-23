@@ -89,6 +89,16 @@ import {
   updateUserProfileAdmin,
 } from '../services/logisticsService';
 import {
+  subscribeActivityLogs,
+  subscribeAgencies,
+  subscribeCheckpoints,
+  subscribeDisputes,
+  subscribeParcelEvents,
+  subscribeStaffParcels,
+  subscribeTariffs,
+  subscribeVehicles,
+} from '../services/realtimeService';
+import {
   ActivityLog,
   Agency,
   CatalogOptionCategory,
@@ -496,6 +506,51 @@ export function AdminDashboardView() {
   useEffect(() => {
     void loadAllData();
   }, [firebaseUser, effectiveRole, effectivePermissions, catalogOptions.length]);
+
+  const adminUid = firebaseUser?.uid || '';
+  const canManageAgentsLive =
+    canAccessAdmin &&
+    hasPermission(effectiveRole, 'manage_agents', catalogOptions, effectivePermissions);
+  const canViewParcelsLive =
+    canAccessAdmin &&
+    (hasPermission(effectiveRole, 'manage_parcels', catalogOptions, effectivePermissions) ||
+      hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) ||
+      hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions));
+
+  useEffect(() => {
+    if (!adminUid || !canAccessAdmin) return;
+    const unsubs: Array<() => void> = [
+      subscribeAgencies(setAgencies),
+      subscribeCheckpoints(setCheckpoints),
+      subscribeTariffs(setTariffs),
+      subscribeVehicles(setVehicles),
+      subscribeDisputes(setDisputes),
+    ];
+    if (canViewParcelsLive) {
+      unsubs.push(
+        subscribeStaffParcels((rows) => {
+          setParcels(rows);
+          setSelectedParcel((prev) => {
+            if (!prev) return prev;
+            const match = rows.find((p) => p.trackingCode === prev.trackingCode);
+            return match || prev;
+          });
+        })
+      );
+    }
+    if (canManageAgentsLive) {
+      unsubs.push(subscribeActivityLogs(setLogs));
+    }
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [adminUid, canAccessAdmin, canManageAgentsLive, canViewParcelsLive]);
+
+  const openParcelCode = selectedParcel?.trackingCode || '';
+  useEffect(() => {
+    if (!adminUid || !canAccessAdmin || !openParcelCode) return;
+    return subscribeParcelEvents(openParcelCode, setSelectedEvents);
+  }, [adminUid, canAccessAdmin, openParcelCode]);
 
   useEffect(() => {
     const permBySection: Partial<Record<AdminSection, Parameters<typeof hasPermission>[1]>> = {

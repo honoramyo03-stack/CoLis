@@ -7,6 +7,7 @@ import {
   submitCashHandover,
   updateDepartureLoad,
 } from '../services/extensionsService';
+import { subscribeDepartures } from '../services/realtimeService';
 import { getTodayDateKey } from '../services/logisticsService';
 import {
   DEPARTURE_STATUS_META,
@@ -71,8 +72,9 @@ export function AgentExtensionsPanel({
   }, [vehicles]);
 
   useEffect(() => {
-    void fetchDepartures().then(setDepartures).catch(() => {});
+    const unsub = subscribeDepartures(setDepartures);
     return () => {
+      unsub();
       if (watchIdRef.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
       }
