@@ -260,20 +260,24 @@ export function PublicTrackingView({ initialTrackingCode }: PublicTrackingViewPr
   // Real-time client parcels when signed in
   const currentUid = firebaseUser?.uid || '';
   useEffect(() => {
+    if (!currentUid) return;
+    setReqSenderName(profile?.displayName || firebaseUser?.displayName || '');
+  }, [currentUid, profile?.displayName, firebaseUser?.displayName]);
+
+  useEffect(() => {
     if (!currentUid) {
       setMyParcels([]);
       setMyDisputes([]);
       setMyRatings([]);
       return;
     }
-    setReqSenderName(profile?.displayName || firebaseUser?.displayName || '');
     void fetchDisputes(false, currentUid).then(setMyDisputes).catch(() => {});
     void fetchDeliveryRatings(false, currentUid).then(setMyRatings).catch(() => {});
     const unsubMy = subscribeMyParcels(currentUid, setMyParcels);
     return () => {
       unsubMy();
     };
-  }, [currentUid, profile?.displayName]);
+  }, [currentUid]);
 
   const performLookup = useCallback(
     async (code: string, options?: { syncHistory?: boolean }) => {

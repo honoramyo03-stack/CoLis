@@ -47,6 +47,7 @@ import { ParcelLabelModal } from '../components/ParcelLabelModal';
 import { ParcelMovementsPrintModal } from '../components/ParcelMovementsPrintModal';
 import { useAuth } from '../contexts/AuthContext';
 import { NotificationTone, useNotification } from '../contexts/NotificationContext';
+import { isFirestoreOfflineError } from '../lib/firebase';
 import { fetchDisputePhotos } from '../services/extensionsService';
 import {
   archiveOrDeleteParcel,
@@ -492,7 +493,11 @@ export function AdminDashboardView() {
       setLogs(lg);
       setPortalAccessList(pa);
     } catch (err) {
-      console.error('Admin data load error:', err);
+      if (isFirestoreOfflineError(err)) {
+        console.warn('Admin data load delayed — operating from local cache until Firestore reconnects.');
+      } else {
+        console.error('Admin data load error:', err);
+      }
       pushNotification(
         'Connexion lente : certaines données n’ont pas pu être chargées. Rechargez l’écran.',
         'warning',
@@ -502,10 +507,6 @@ export function AdminDashboardView() {
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    void loadAllData();
-  }, [firebaseUser, effectiveRole, effectivePermissions, catalogOptions.length]);
 
   const adminUid = firebaseUser?.uid || '';
   const canManageAgentsLive =
@@ -517,12 +518,46 @@ export function AdminDashboardView() {
       hasPermission(effectiveRole, 'view_reports', catalogOptions, effectivePermissions) ||
       hasPermission(effectiveRole, 'manage_disputes', catalogOptions, effectivePermissions));
 
+  // On mount, fetch only collections that do not have live onSnapshot listeners
+  // to avoid duplicating reads and saturating slow/mobile connections.
+  useEffect(() => {
+    if (!adminUid || !canAccessAdmin) return;
+    let cancelled = false;
+    setLoading(true);
+    void Promise.all([
+      fetchCustomers().catch(() => []),
+      canManageAgentsLive ? fetchUsers().catch(() => []) : Promise.resolve([]),
+      canManageAgentsLive ? fetchPortalAccessList().catch(() => []) : Promise.resolve([]),
+    ])
+      .then(([cu, us, pa]) => {
+        if (cancelled) return;
+        setCustomers(cu);
+        setUsers(us);
+        setPortalAccessList(pa);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminUid, canAccessAdmin, canManageAgentsLive]);
+
   useEffect(() => {
     if (!adminUid || !canAccessAdmin) return;
     const unsubs: Array<() => void> = [
       subscribeAgencies(setAgencies),
       subscribeCheckpoints(setCheckpoints),
-      subscribeTariffs(setTariffs),
+      subscribeTariffs((rows) => {
+        setTariffs(rows);
+        setTariffDrafts((prev) => {
+          const next = { ...prev };
+          for (const t of rows) {
+            if (!next[t.id]) next[t.id] = { ...t };
+          }
+          return next;
+        });
+      }),
       subscribeVehicles(setVehicles),
       subscribeDisputes(setDisputes),
     ];

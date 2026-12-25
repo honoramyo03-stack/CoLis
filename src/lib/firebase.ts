@@ -19,6 +19,9 @@ function createResilientFirestore(): Firestore {
       app,
       {
         experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 25,
+        },
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -32,6 +35,9 @@ function createResilientFirestore(): Firestore {
         app,
         {
           experimentalAutoDetectLongPolling: true,
+          experimentalLongPollingOptions: {
+            timeoutSeconds: 25,
+          },
           ignoreUndefinedProperties: true,
         },
         firebaseConfig.firestoreDatabaseId
@@ -57,7 +63,8 @@ export function isFirestoreOfflineError(error: unknown): boolean {
   return (
     code === 'unavailable' ||
     code === 'failed-precondition' ||
-    /client is offline|network|unavailable|failed to get document because/i.test(msg)
+    code === 'deadline-exceeded' ||
+    /client is offline|network|unavailable|failed to get document because|didn't respond|timeout|deadline/i.test(msg)
   );
 }
 
@@ -121,6 +128,7 @@ export function handleFirestoreError(
 
 async function testConnection() {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -133,5 +141,5 @@ async function testConnection() {
 if (typeof window !== 'undefined') {
   window.setTimeout(() => {
     void testConnection();
-  }, 2500);
+  }, 3500);
 }
